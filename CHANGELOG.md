@@ -12,3 +12,4 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 ### Added
 
 - Initialize the three-crate `astercurl` workspace (`astercurl-types`, `astercurl-proto`, `astercurl`) and CI workflows.
+- Implement Layer 0 `astercurl-types` wire models and `serde` / `strict-serde` codecs for AsterDEX V3 (`Decimal` seam, native `packvec` `ThinVec<T>` and `Utf8Bytes` with `vitrina` support, strongly-typed IDs and EVM/Solana wallet primitives, closed and open enums, negative integer `ErrorCode` and `ApiError`, Futures V3 REST models including 12-tuple `Kline`, Chase/Strategy/Guarded Cancel/MMP, Aster Code builder authorization and reporting models, Spot V3 models, Aster Chain privacy/transfer/staking models, and WebSocket control/market/user stream events with out-of-order JSON key support).
