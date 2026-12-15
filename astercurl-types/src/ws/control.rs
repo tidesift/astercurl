@@ -162,7 +162,7 @@ impl WsStreamName {
     levels: WsDepthLevels,
     speed: Option<WsDepthSpeed>,
   ) -> Self {
-    let suffix = speed.map_or("", WsDepthSpeed::as_str);
+    let suffix = speed.as_ref().map_or("", WsDepthSpeed::as_str);
     Self::new(format_utf8bytes!(
       "{}@depth{}{suffix}",
       symbol.as_str().to_ascii_lowercase(),
@@ -173,7 +173,7 @@ impl WsStreamName {
   /// Builds `<symbol>@depth[@500ms|@100ms]`.
   #[inline]
   pub fn diff_depth(symbol: &Symbol, speed: Option<WsDepthSpeed>) -> Self {
-    let suffix = speed.map_or("", WsDepthSpeed::as_str);
+    let suffix = speed.as_ref().map_or("", WsDepthSpeed::as_str);
     Self::new(format_utf8bytes!(
       "{}@depth{suffix}",
       symbol.as_str().to_ascii_lowercase()
