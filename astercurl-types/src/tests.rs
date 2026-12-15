@@ -116,7 +116,10 @@ fn core_ids_nonces_timestamps_and_error_codes() {
     OrderSide::try_from(Utf8Bytes::from_static("BUY")).unwrap(),
     OrderSide::Buy
   );
-  assert_eq!(Empty, Empty::default());
+  fn default_of<T: Default>() -> T {
+    T::default()
+  }
+  assert_eq!(Empty, default_of::<Empty>());
   assert_eq!(ServerTime::new(ts).server_time(), ts);
 
   let bar = Kline::new(
