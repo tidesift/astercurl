@@ -12,13 +12,41 @@ categories = ["api-bindings", "network-programming", "no-std"]
 
 [features]
 default = ["std"]
-alloc = ["astercurl-types/alloc"]
-std = ["astercurl-types/std"]
-serde = ["astercurl-types/serde"]
-strict-serde = ["serde", "astercurl-types/strict-serde"]
+alloc = [
+  "astercurl-types/alloc",
+  "packvec/alloc",
+  "serde?/alloc",
+  "tidecurl-utils/alloc",
+  "vitrina/alloc",
+]
+std = [
+  "astercurl-types/std",
+  "packvec/std",
+  "serde?/std",
+  "thiserror/std",
+  "tidecurl-utils/std",
+  "vitrina/std",
+]
+serde = [
+  "dep:serde",
+  "astercurl-types/serde",
+  "packvec/serde",
+  "tidecurl-utils/serde",
+]
+strict-serde = [
+  "serde",
+  "astercurl-types/strict-serde",
+  "tidecurl-utils/strict-serde",
+]
 
 [dependencies]
 astercurl-types.workspace = true
+packvec.workspace = true
+thiserror.workspace = true
+tidecurl-utils = { workspace = true, features = ["uri", "hex"] }
+vitrina.workspace = true
+
+serde = { workspace = true, optional = true }
 
 [lints]
 workspace = true
