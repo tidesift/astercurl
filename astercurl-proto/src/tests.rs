@@ -66,7 +66,7 @@ fn core_network_headers_and_clock() {
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod alloc_tests {
   use core::time::Duration;
-  use std::{format, string::String, vec};
+  use std::{format, string::String};
 
   use astercurl_types::{
     ChainId, EvmAddress, ListenKey, NonceUs, NonceWindow, Symbol, Utf8Bytes, ws::WsStreamName,
@@ -230,7 +230,7 @@ mod alloc_tests {
     assert!(!nonces.has_seen(n1));
 
     let msg = build_canonical_v3_msg(
-      &vec![
+      &[
         (String::from("symbol"), String::from("BTCUSDT")),
         (String::from("side"), String::from("BUY")),
       ],
@@ -878,7 +878,7 @@ mod serde_tests {
     let mut book = L2BookState::new(Symbol::from("BTCUSDT"));
     let stale: WsDepthUpdate = codec
       .decode_slice(
-        br#"{"e":"depthUpdate","E":1,"s":"BTCUSDT","U":98,"u":100,"pu":97,"b":[["95000.0","9.0"]],"a":[]}"#,
+        br#"{"E":1,"s":"BTCUSDT","U":98,"u":100,"pu":97,"b":[["95000.0","9.0"]],"a":[]}"#,
       )
       .unwrap();
     assert_eq!(
@@ -910,7 +910,7 @@ mod serde_tests {
     // First bridging delta (U <= 101 <= u).
     let d1: WsDepthUpdate = codec
       .decode_slice(
-        br#"{"e":"depthUpdate","E":2,"s":"BTCUSDT","U":101,"u":105,"pu":100,"b":[["95000.0","0"],["95000.5","4.0"]],"a":[]}"#,
+        br#"{"E":2,"s":"BTCUSDT","U":101,"u":105,"pu":100,"b":[["95000.0","0"],["95000.5","4.0"]],"a":[]}"#,
       )
       .unwrap();
     assert_eq!(book.apply_futures_delta(&d1), DepthApplyOutcome::Applied);
@@ -926,7 +926,7 @@ mod serde_tests {
     // Chained delta (pu == 105).
     let d2: WsDepthUpdate = codec
       .decode_slice(
-        br#"{"e":"depthUpdate","E":3,"s":"BTCUSDT","U":106,"u":108,"pu":105,"b":[],"a":[["95001.0","1.0"]]}"#,
+        br#"{"E":3,"s":"BTCUSDT","U":106,"u":108,"pu":105,"b":[],"a":[["95001.0","1.0"]]}"#,
       )
       .unwrap();
     assert_eq!(book.apply_futures_delta(&d2), DepthApplyOutcome::Applied);
@@ -934,9 +934,7 @@ mod serde_tests {
 
     // Broken chain (pu == 107 != 108) resets book.
     let gap: WsDepthUpdate = codec
-      .decode_slice(
-        br#"{"e":"depthUpdate","E":4,"s":"BTCUSDT","U":109,"u":110,"pu":107,"b":[],"a":[]}"#,
-      )
+      .decode_slice(br#"{"E":4,"s":"BTCUSDT","U":109,"u":110,"pu":107,"b":[],"a":[]}"#)
       .unwrap();
     assert_eq!(
       book.apply_futures_delta(&gap),
@@ -951,13 +949,11 @@ mod serde_tests {
     // Spot chaining (U == prev.u + 1 without `pu`).
     book.apply_snapshot(&snapshot);
     let spot1: WsDepthUpdate = codec
-      .decode_slice(
-        br#"{"e":"depthUpdate","E":5,"s":"BTCUSDT","U":100,"u":102,"b":[["95000.0","2.5"]],"a":[]}"#,
-      )
+      .decode_slice(br#"{"E":5,"s":"BTCUSDT","U":100,"u":102,"b":[["95000.0","2.5"]],"a":[]}"#)
       .unwrap();
     assert_eq!(book.apply_spot_delta(&spot1), DepthApplyOutcome::Applied);
     let spot_gap: WsDepthUpdate = codec
-      .decode_slice(br#"{"e":"depthUpdate","E":6,"s":"BTCUSDT","U":105,"u":106,"b":[],"a":[]}"#)
+      .decode_slice(br#"{"E":6,"s":"BTCUSDT","U":105,"u":106,"b":[],"a":[]}"#)
       .unwrap();
     assert!(matches!(
       book.apply_spot_delta(&spot_gap),
@@ -978,7 +974,10 @@ mod serde_tests {
 
     // Register desired stream before connect.
     assert_eq!(session.subscribe([stream.clone()], &codec).unwrap(), None);
-    assert_eq!(session.desired_subscriptions(), &[stream.clone()]);
+    assert_eq!(
+      session.desired_subscriptions(),
+      core::slice::from_ref(&stream)
+    );
     assert!(session.confirmed_subscriptions().is_empty());
 
     // Connect triggers replay SUBSCRIBE frame with id = 1.
@@ -999,7 +998,10 @@ mod serde_tests {
       .on_text(r#"{"result":null,"id":1}"#, 1_100, &codec)
       .unwrap();
     assert!(matches!(session.poll_event(), Some(WsEvent::ControlAck(_))));
-    assert_eq!(session.confirmed_subscriptions(), &[stream.clone()]);
+    assert_eq!(
+      session.confirmed_subscriptions(),
+      core::slice::from_ref(&stream)
+    );
 
     // Raw market event.
     session
