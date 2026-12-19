@@ -225,6 +225,320 @@ fn closed_enums_round_trip() {
   assert!(KlineInterval::from_str("2m").is_err());
 }
 
+#[test]
+fn decimal_conversions_and_arithmetic_ops() {
+  let pos = Decimal::from_parts(12_345, 0, 0, false, 2);
+  assert_eq!(pos.to_string(), "123.45");
+  let neg = Decimal::from_parts(500, 0, 0, true, 2);
+  assert_eq!(neg.to_string(), "-5.00");
+  assert!(neg.is_negative());
+
+  assert_eq!(Decimal::try_from("42.50").unwrap().to_string(), "42.50");
+  assert!(Decimal::try_from("invalid").is_err());
+
+  assert_eq!(Decimal::ONE + Decimal::TEN, Decimal::from(11_u32));
+  assert_eq!(Decimal::TEN - Decimal::ONE, Decimal::from(9_u32));
+  assert_eq!(Decimal::from(1_u8), Decimal::ONE);
+  assert_eq!(Decimal::from(10_u16), Decimal::TEN);
+  assert_eq!(Decimal::from(10_u64), Decimal::TEN);
+  assert_eq!(Decimal::from(-1_i8), -Decimal::ONE);
+  assert_eq!(Decimal::from(-1_i16), -Decimal::ONE);
+  assert_eq!(Decimal::from(-1_i32), -Decimal::ONE);
+  assert_eq!(Decimal::from(-1_i64), -Decimal::ONE);
+}
+
+#[test]
+fn core_id_and_error_conversions() {
+  let oid = OrderId::from(101_i64);
+  assert_eq!(i64::from(oid), 101);
+  assert_eq!(oid.to_string(), "101");
+  assert!(OrderId::from_str("bad").is_err());
+
+  let tid = TradeId::from(202_i64);
+  assert_eq!(i64::from(tid), 202);
+  assert_eq!(TradeId::from_str("202").unwrap(), tid);
+
+  let aid = AggTradeId::from(303_i64);
+  assert_eq!(i64::from(aid), 303);
+  assert_eq!(AggTradeId::from_str("303").unwrap(), aid);
+
+  let uid = UpdateId::from(404_u64);
+  assert_eq!(u64::from(uid), 404);
+  assert_eq!(UpdateId::from_str("404").unwrap(), uid);
+
+  let nonce = NonceUs::from(505_u64);
+  assert_eq!(u64::from(nonce), 505);
+  assert_eq!(NonceUs::from_str("505").unwrap(), nonce);
+
+  let chain = ChainId::from(1666_u64);
+  assert_eq!(u64::from(chain), 1666);
+  assert_eq!(ChainId::from_str("1666").unwrap(), chain);
+
+  let win = NonceWindow::try_from(5_000_u16).unwrap();
+  assert_eq!(u16::from(win), 5_000);
+  assert_eq!(win.to_string(), "5000");
+  assert_eq!(NonceWindow::try_from(0_u16).unwrap_err().value(), 0);
+
+  let ts = TimestampMs::from(1_797_007_823_043_i64);
+  assert_eq!(i64::from(ts), 1_797_007_823_043);
+  assert_eq!(ts.to_string(), "1797007823043");
+  assert_eq!(TimestampMs::from_str("1797007823043").unwrap(), ts);
+  assert!(TimestampMs::from_str("not-a-ts").is_err());
+
+  let ec = ErrorCode::from(-1000_i32);
+  assert_eq!(i32::from(ec), -1000);
+  assert_eq!(ec.to_string(), "-1000");
+  assert!(!ec.is_auth_error());
+  assert!(!ec.is_deposit_required());
+  assert!(!ec.is_nonce_window_expired());
+  assert!(!ec.is_execution_unknown());
+  assert!(ErrorCode::new(418).is_rate_limit());
+  assert!(ErrorCode::new(429).is_rate_limit());
+  assert!(ErrorCode::new(401).is_auth_error());
+  assert!(ErrorCode::new(403).is_auth_error());
+  assert!(ErrorCode::new(503).is_execution_unknown());
+
+  assert_eq!(
+    crate::ParseEnumError::new("OrderSide").expected(),
+    "OrderSide"
+  );
+  let fee_err = crate::InvalidBuilderFeeError::new(Decimal::ONE, Decimal::ZERO);
+  assert_eq!(fee_err.fee(), Decimal::ONE);
+  assert_eq!(fee_err.max(), Decimal::ZERO);
+  assert_eq!(
+    crate::InvalidClientOrderIdError::new(),
+    crate::InvalidClientOrderIdError
+  );
+  assert_eq!(
+    crate::InvalidClientTranIdError::new(),
+    crate::InvalidClientTranIdError
+  );
+  assert_eq!(
+    crate::InvalidWalletAddressError::new(),
+    crate::InvalidWalletAddressError
+  );
+  assert_eq!(
+    crate::InvalidEvmAddressError::new(),
+    crate::InvalidEvmAddressError
+  );
+}
+
+fn assert_str_eq(left: &str, right: &str) {
+  assert_eq!(left, right);
+}
+
+#[test]
+fn closed_enums_all_variants_and_traits() {
+  fn check_closed_enum<E>(cases: &[(&'static str, E)], invalid: &'static str)
+  where
+    E: core::fmt::Debug
+      + Copy
+      + Eq
+      + core::fmt::Display
+      + FromStr
+      + TryFrom<&'static str>
+      + TryFrom<Utf8Bytes>
+      + AsRef<str>
+      + PartialEq<str>
+      + PartialEq<&'static str>,
+    str: PartialEq<E>,
+    &'static str: PartialEq<E>,
+  {
+    for &(wire, expected) in cases {
+      assert_eq!(E::from_str(wire).ok(), Some(expected));
+      assert_eq!(E::try_from(wire).ok(), Some(expected));
+      assert_eq!(
+        E::try_from(Utf8Bytes::from_static(wire)).ok(),
+        Some(expected)
+      );
+      assert_str_eq(expected.as_ref(), wire);
+      assert_eq!(expected.to_string(), wire);
+      assert!(<E as PartialEq<str>>::eq(&expected, wire));
+      assert!(<E as PartialEq<&'static str>>::eq(&expected, &wire));
+      assert!(<str as PartialEq<E>>::eq(wire, &expected));
+      assert!(<&'static str as PartialEq<E>>::eq(&wire, &expected));
+    }
+    assert!(E::from_str(invalid).is_err());
+    assert!(E::try_from(invalid).is_err());
+    assert!(E::try_from(Utf8Bytes::from_static(invalid)).is_err());
+  }
+
+  check_closed_enum(
+    &[("BUY", OrderSide::Buy), ("SELL", OrderSide::Sell)],
+    "INVALID",
+  );
+  check_closed_enum(
+    &[
+      ("BOTH", PositionSide::Both),
+      ("LONG", PositionSide::Long),
+      ("SHORT", PositionSide::Short),
+    ],
+    "INVALID",
+  );
+  check_closed_enum(
+    &[
+      ("MARK_PRICE", WorkingType::MarkPrice),
+      ("CONTRACT_PRICE", WorkingType::ContractPrice),
+    ],
+    "INVALID",
+  );
+  check_closed_enum(
+    &[
+      ("COUNTERPARTY_1", PegPriceType::Counterparty1),
+      ("QUEUE_1", PegPriceType::Queue1),
+    ],
+    "INVALID",
+  );
+  check_closed_enum(
+    &[
+      ("NONE", StpMode::None),
+      ("EXPIRE_TAKER", StpMode::ExpireTaker),
+      ("EXPIRE_MAKER", StpMode::ExpireMaker),
+      ("EXPIRE_BOTH", StpMode::ExpireBoth),
+    ],
+    "INVALID",
+  );
+  check_closed_enum(
+    &[
+      ("BASE", ChaseQuantityUnit::Base),
+      ("QUOTE", ChaseQuantityUnit::Quote),
+    ],
+    "INVALID",
+  );
+  check_closed_enum(
+    &[
+      ("ABSOLUTE", ChaseOffsetType::Absolute),
+      ("PERCENTAGE", ChaseOffsetType::Percentage),
+    ],
+    "INVALID",
+  );
+  check_closed_enum(
+    &[
+      ("OTO", StrategyType::Oto),
+      ("OCO", StrategyType::Oco),
+      ("OTOCO", StrategyType::Otoco),
+      ("CHASE", StrategyType::Chase),
+    ],
+    "INVALID",
+  );
+  check_closed_enum(
+    &[
+      ("SECOND", RateLimitInterval::Second),
+      ("MINUTE", RateLimitInterval::Minute),
+      ("DAY", RateLimitInterval::Day),
+    ],
+    "INVALID",
+  );
+  assert_eq!(
+    RateLimitInterval::Second.as_duration(),
+    Duration::from_secs(1)
+  );
+  assert_eq!(
+    RateLimitInterval::Minute.as_duration(),
+    Duration::from_secs(60)
+  );
+  assert_eq!(
+    RateLimitInterval::Day.as_duration(),
+    Duration::from_secs(86_400)
+  );
+
+  let klines = [
+    ("1m", KlineInterval::M1, Some(Duration::from_secs(60))),
+    ("3m", KlineInterval::M3, Some(Duration::from_secs(180))),
+    ("5m", KlineInterval::M5, Some(Duration::from_secs(300))),
+    ("15m", KlineInterval::M15, Some(Duration::from_secs(900))),
+    ("30m", KlineInterval::M30, Some(Duration::from_secs(1_800))),
+    ("1h", KlineInterval::H1, Some(Duration::from_secs(3_600))),
+    ("2h", KlineInterval::H2, Some(Duration::from_secs(7_200))),
+    ("4h", KlineInterval::H4, Some(Duration::from_secs(14_400))),
+    ("6h", KlineInterval::H6, Some(Duration::from_secs(21_600))),
+    ("8h", KlineInterval::H8, Some(Duration::from_secs(28_800))),
+    ("12h", KlineInterval::H12, Some(Duration::from_secs(43_200))),
+    ("1d", KlineInterval::D1, Some(Duration::from_secs(86_400))),
+    ("3d", KlineInterval::D3, Some(Duration::from_secs(259_200))),
+    ("1w", KlineInterval::W1, Some(Duration::from_secs(604_800))),
+    ("1M", KlineInterval::Mo1, None),
+  ];
+  let kline_pairs = [
+    ("1m", KlineInterval::M1),
+    ("3m", KlineInterval::M3),
+    ("5m", KlineInterval::M5),
+    ("15m", KlineInterval::M15),
+    ("30m", KlineInterval::M30),
+    ("1h", KlineInterval::H1),
+    ("2h", KlineInterval::H2),
+    ("4h", KlineInterval::H4),
+    ("6h", KlineInterval::H6),
+    ("8h", KlineInterval::H8),
+    ("12h", KlineInterval::H12),
+    ("1d", KlineInterval::D1),
+    ("3d", KlineInterval::D3),
+    ("1w", KlineInterval::W1),
+    ("1M", KlineInterval::Mo1),
+  ];
+  check_closed_enum(&kline_pairs, "2m");
+  for (_, interval, dur) in klines {
+    assert_eq!(interval.as_duration(), dur);
+  }
+
+  check_closed_enum(
+    &[
+      ("PUBLIC", AccountPrivacyStatus::Public),
+      ("PRIVATE", AccountPrivacyStatus::Private),
+    ],
+    "INVALID",
+  );
+  check_closed_enum(
+    &[
+      ("ISOLATED", MarginType::Isolated),
+      ("CROSSED", MarginType::Crossed),
+    ],
+    "INVALID",
+  );
+  assert_eq!(
+    MarginType::from_str("isolated").unwrap(),
+    MarginType::Isolated
+  );
+  assert_eq!(MarginType::from_str("cross").unwrap(), MarginType::Crossed);
+  assert_eq!(
+    MarginType::from_str("crossed").unwrap(),
+    MarginType::Crossed
+  );
+
+  check_closed_enum(
+    &[
+      ("FUTURE_SPOT", WalletTransferKind::FutureSpot),
+      ("SPOT_FUTURE", WalletTransferKind::SpotFuture),
+    ],
+    "INVALID",
+  );
+  check_closed_enum(
+    &[
+      ("Mainnet", AsterChainNetwork::Mainnet),
+      ("Testnet", AsterChainNetwork::Testnet),
+    ],
+    "INVALID",
+  );
+  check_closed_enum(
+    &[
+      ("ACK", NewOrderRespType::Ack),
+      ("RESULT", NewOrderRespType::Result),
+      ("FULL", NewOrderRespType::Full),
+    ],
+    "INVALID",
+  );
+  check_closed_enum(
+    &[
+      ("SUBSCRIBE", WsControlMethod::Subscribe),
+      ("UNSUBSCRIBE", WsControlMethod::Unsubscribe),
+      ("LIST_SUBSCRIPTIONS", WsControlMethod::ListSubscriptions),
+      ("SET_PROPERTY", WsControlMethod::SetProperty),
+      ("GET_PROPERTY", WsControlMethod::GetProperty),
+    ],
+    "INVALID",
+  );
+}
+
 #[cfg(feature = "serde")]
 #[test]
 fn core_serde_kline_tuple_empty_and_decimal() {
@@ -278,6 +592,104 @@ fn core_serde_kline_tuple_empty_and_decimal() {
   assert!(st_extra.is_err());
   #[cfg(not(feature = "strict-serde"))]
   assert!(st_extra.is_ok());
+
+  // Kline wrong-type and short-length errors across every tuple element.
+  let bad_klines = [
+    "123",
+    "[]",
+    "[1]",
+    r#"[1,"1"]"#,
+    r#"[1,"1","2"]"#,
+    r#"[1,"1","2","1"]"#,
+    r#"[1,"1","2","1","2"]"#,
+    r#"[1,"1","2","1","2","3"]"#,
+    r#"[1,"1","2","1","2","3",2]"#,
+    r#"[1,"1","2","1","2","3",2,"4"]"#,
+    r#"[1,"1","2","1","2","3",2,"4",5]"#,
+    r#"[1,"1","2","1","2","3",2,"4",5,"6"]"#,
+    r#"[1,"1","2","1","2","3",2,"4",5,"6","7"]"#,
+  ];
+  for raw in bad_klines {
+    assert!(serde_json::from_str::<Kline>(raw).is_err(), "{raw}");
+  }
+
+  // Empty visitor error (expecting), visit_none, and strict non-string key error.
+  assert!(serde_json::from_str::<Empty>("123").is_err());
+
+  struct NoneDe;
+
+  impl<'de> serde::Deserializer<'de> for NoneDe {
+    type Error = serde::de::value::Error;
+
+    fn deserialize_any<V: serde::de::Visitor<'de>>(
+      self,
+      visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+      visitor.visit_none()
+    }
+
+    serde::forward_to_deserialize_any! {
+      bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+      bytes byte_buf option unit unit_struct newtype_struct seq tuple
+      tuple_struct map struct enum identifier ignored_any
+    }
+  }
+
+  assert_eq!(
+    <Empty as serde::Deserialize>::deserialize(NoneDe).unwrap(),
+    Empty
+  );
+
+  #[cfg(feature = "strict-serde")]
+  {
+    use serde::de::{DeserializeSeed, IntoDeserializer, MapAccess};
+
+    struct IntKeyMap(bool);
+
+    impl<'de> MapAccess<'de> for IntKeyMap {
+      type Error = serde::de::value::Error;
+
+      fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, Self::Error>
+      where
+        K: DeserializeSeed<'de>,
+      {
+        if self.0 {
+          self.0 = false;
+          seed.deserialize(42_u64.into_deserializer()).map(Some)
+        } else {
+          Ok(None)
+        }
+      }
+
+      fn next_value_seed<V>(&mut self, _seed: V) -> Result<V::Value, Self::Error>
+      where
+        V: DeserializeSeed<'de>,
+      {
+        unreachable!()
+      }
+    }
+
+    struct IntKeyMapDe;
+
+    impl<'de> serde::Deserializer<'de> for IntKeyMapDe {
+      type Error = serde::de::value::Error;
+
+      fn deserialize_any<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+      ) -> Result<V::Value, Self::Error> {
+        visitor.visit_map(IntKeyMap(true))
+      }
+
+      serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple
+        tuple_struct map struct enum identifier ignored_any
+      }
+    }
+
+    assert!(<Empty as serde::Deserialize>::deserialize(IntKeyMapDe).is_err());
+  }
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -400,6 +812,325 @@ mod alloc_tests {
     assert_eq!(
       WsControlRequest::list_subscriptions(2).method(),
       WsControlMethod::ListSubscriptions
+    );
+  }
+
+  #[test]
+  fn alloc_conversions_open_enums_and_ws_streams_full_coverage() {
+    use core::borrow::Borrow;
+
+    use crate::{
+      AccountUpdateReason, ExecutionType, RateLimitType, SymbolStatus,
+      rest::{
+        futures::{ChaseOrderRequest, StrategyOrderRequest},
+        spot::SpotOrderRequest,
+      },
+    };
+
+    // Decimal and closed-enum TryFrom<String>.
+    assert_eq!(
+      Decimal::try_from(std::string::String::from("99.95"))
+        .unwrap()
+        .to_string(),
+      "99.95"
+    );
+    assert!(Decimal::try_from(std::string::String::from("bad")).is_err());
+    assert_eq!(
+      OrderSide::try_from(std::string::String::from("BUY")).unwrap(),
+      OrderSide::Buy
+    );
+    assert!(OrderSide::try_from(std::string::String::from("NOPE")).is_err());
+
+    // string_id_newtype! trait coverage on Symbol.
+    let sym = Symbol::from_static("BTCUSDT");
+    assert_eq!(sym.as_ref(), "BTCUSDT");
+    assert_eq!(Borrow::<str>::borrow(&sym), "BTCUSDT");
+    assert_eq!(sym.to_string(), "BTCUSDT");
+    let sym_from_utf8 = Symbol::from(Utf8Bytes::from_static("BTCUSDT"));
+    assert_eq!(sym_from_utf8, sym);
+    assert_eq!(Utf8Bytes::from(sym_from_utf8).as_str(), "BTCUSDT");
+    assert_eq!(Symbol::from_str("BTCUSDT").unwrap(), sym);
+    let raw_sym = "BTCUSDT";
+    assert!(<Symbol as PartialEq<str>>::eq(&sym, raw_sym));
+    assert!(<Symbol as PartialEq<&str>>::eq(&sym, &raw_sym));
+    assert!(<str as PartialEq<Symbol>>::eq(raw_sym, &sym));
+    assert!(<&str as PartialEq<Symbol>>::eq(&raw_sym, &sym));
+
+    // ListenKey full trait coverage.
+    let lk_new = ListenKey::new(Utf8Bytes::from_static("lk_1"));
+    let lk_static = ListenKey::from_static("lk_2");
+    assert_eq!(lk_new.into_inner().as_str(), "lk_1");
+    assert_eq!(lk_static.as_ref(), "lk_2");
+    assert_eq!(Borrow::<str>::borrow(&lk_static), "lk_2");
+    assert_eq!(&*lk_static, "lk_2");
+    let lk_from_utf8 = ListenKey::from(Utf8Bytes::from_static("lk_3"));
+    assert_eq!(Utf8Bytes::from(lk_from_utf8).as_str(), "lk_3");
+    let lk_from_string = ListenKey::from(std::string::String::from("lk_4"));
+    assert_eq!(lk_from_string.as_str(), "lk_4");
+    assert_eq!(ListenKey::from_str("lk_5").unwrap().as_str(), "lk_5");
+
+    // WalletAddress::is_valid.
+    let evm = EvmAddress::try_new("0x1234567890abcdef1234567890abcdef12345678").unwrap();
+    let sol = WalletAddress::try_new("9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin").unwrap();
+    assert!(WalletAddress::from(evm.clone()).is_valid());
+    assert!(sol.is_valid());
+    assert!(!WalletAddress::from("invalid!").is_valid());
+
+    // BuilderFeeParams::new_unchecked + with_builder_fee on Chase / Strategy / Spot requests.
+    let unchecked = BuilderFeeParams::new_unchecked(evm.clone(), Decimal::ONE);
+    assert_eq!(unchecked.builder(), &evm);
+    assert_eq!(unchecked.fee_rate(), Decimal::ONE);
+
+    let params = BuilderFeeParams::try_new(evm.clone(), MAX_FUTURES_BUILDER_FEE_RATE).unwrap();
+    let chase = ChaseOrderRequest::new(
+      sym.clone(),
+      OrderSide::Buy,
+      Decimal::ONE,
+      ChaseQuantityUnit::Base,
+    )
+    .with_builder_fee(&params);
+    assert_eq!(chase.builder(), Some(&evm));
+    assert_eq!(chase.fee_rate(), Some(MAX_FUTURES_BUILDER_FEE_RATE));
+
+    let strat = StrategyOrderRequest::new(sym.clone(), StrategyType::Oto, ThinVec::new())
+      .with_builder_fee(&params);
+    assert_eq!(strat.builder(), Some(&evm));
+    assert_eq!(strat.fee_rate(), Some(MAX_FUTURES_BUILDER_FEE_RATE));
+
+    let spot_params =
+      BuilderFeeParams::try_new_spot(evm.clone(), MAX_SPOT_BUILDER_FEE_RATE).unwrap();
+    let spot = SpotOrderRequest::new(Symbol::from("ASTERUSDT"), OrderSide::Sell, OrderType::Limit)
+      .with_builder_fee(&spot_params);
+    assert_eq!(spot.builder(), Some(&evm));
+    assert_eq!(spot.fee_rate(), Some(MAX_SPOT_BUILDER_FEE_RATE));
+
+    // All 10 open enums across every known variant plus Other.
+    fn check_open_enum<E>(cases: &[(&'static str, E)], unknown: &'static str)
+    where
+      E: core::fmt::Debug
+        + Eq
+        + core::fmt::Display
+        + FromStr<Err = core::convert::Infallible>
+        + From<&'static str>
+        + From<Utf8Bytes>
+        + From<std::string::String>
+        + AsRef<str>
+        + PartialEq<str>
+        + PartialEq<&'static str>,
+      str: PartialEq<E>,
+      &'static str: PartialEq<E>,
+    {
+      for (wire, expected) in cases {
+        let wire = *wire;
+        assert_eq!(&E::from(wire), expected);
+        assert_eq!(&E::from(Utf8Bytes::copy_from_str(wire)), expected);
+        assert_eq!(&E::from(std::string::String::from(wire)), expected);
+        assert_eq!(&E::from_str(wire).unwrap(), expected);
+        assert_str_eq(expected.as_ref(), wire);
+        assert_eq!(expected.to_string(), wire);
+        assert!(<E as PartialEq<str>>::eq(expected, wire));
+        assert!(<E as PartialEq<&'static str>>::eq(expected, &wire));
+        assert!(<str as PartialEq<E>>::eq(wire, expected));
+        assert!(<&'static str as PartialEq<E>>::eq(&wire, expected));
+      }
+      let u_str = E::from(unknown);
+      let u_utf8 = E::from(Utf8Bytes::copy_from_str(unknown));
+      let u_owned = E::from(std::string::String::from(unknown));
+      assert_eq!(u_str, u_utf8);
+      assert_eq!(u_utf8, u_owned);
+      assert_str_eq(u_str.as_ref(), unknown);
+      assert_eq!(u_str.to_string(), unknown);
+    }
+
+    check_open_enum(
+      &[
+        ("", ContractType::Unspecified),
+        ("PERPETUAL", ContractType::Perpetual),
+        ("CURRENT_MONTH", ContractType::CurrentMonth),
+        ("NEXT_MONTH", ContractType::NextMonth),
+        ("CURRENT_QUARTER", ContractType::CurrentQuarter),
+        ("NEXT_QUARTER", ContractType::NextQuarter),
+        ("PERPETUAL_DELIVERING", ContractType::PerpetualDelivering),
+        ("TRADFI_PERPETUAL", ContractType::TradfiPerpetual),
+      ],
+      "UNKNOWN_CONTRACT",
+    );
+    check_open_enum(
+      &[
+        ("PENDING_TRADING", SymbolStatus::PendingTrading),
+        ("TRADING", SymbolStatus::Trading),
+        ("PRE_DELIVERING", SymbolStatus::PreDelivering),
+        ("DELIVERING", SymbolStatus::Delivering),
+        ("DELIVERED", SymbolStatus::Delivered),
+        ("PRE_SETTLE", SymbolStatus::PreSettle),
+        ("SETTLING", SymbolStatus::Settling),
+        ("CLOSE", SymbolStatus::Close),
+        ("BREAK", SymbolStatus::Break),
+        ("HALT", SymbolStatus::Halt),
+      ],
+      "UNKNOWN_STATUS",
+    );
+    check_open_enum(
+      &[
+        ("LIMIT", OrderType::Limit),
+        ("MARKET", OrderType::Market),
+        ("STOP", OrderType::Stop),
+        ("STOP_MARKET", OrderType::StopMarket),
+        ("TAKE_PROFIT", OrderType::TakeProfit),
+        ("TAKE_PROFIT_MARKET", OrderType::TakeProfitMarket),
+        ("TRAILING_STOP_MARKET", OrderType::TrailingStopMarket),
+        ("LIMIT_MAKER", OrderType::LimitMaker),
+        ("LIQUIDATION", OrderType::Liquidation),
+      ],
+      "UNKNOWN_ORDER_TYPE",
+    );
+    check_open_enum(
+      &[
+        ("GTC", TimeInForce::Gtc),
+        ("IOC", TimeInForce::Ioc),
+        ("FOK", TimeInForce::Fok),
+        ("GTX", TimeInForce::Gtx),
+        ("HIDDEN", TimeInForce::Hidden),
+        ("GTD", TimeInForce::Gtd),
+        ("RPI", TimeInForce::Rpi),
+      ],
+      "UNKNOWN_TIF",
+    );
+    check_open_enum(
+      &[
+        ("NEW", OrderStatus::New),
+        ("PARTIALLY_FILLED", OrderStatus::PartiallyFilled),
+        ("FILLED", OrderStatus::Filled),
+        ("CANCELED", OrderStatus::Canceled),
+        ("REJECTED", OrderStatus::Rejected),
+        ("EXPIRED", OrderStatus::Expired),
+        ("EXPIRED_IN_MATCH", OrderStatus::ExpiredInMatch),
+        ("OFFSET_CANCELLED", OrderStatus::OffsetCancelled),
+        ("PENDING_CANCEL", OrderStatus::PendingCancel),
+      ],
+      "UNKNOWN_ORDER_STATUS",
+    );
+    assert!(OrderStatus::Filled.is_terminal());
+    assert!(OrderStatus::Canceled.is_terminal());
+    assert!(OrderStatus::Rejected.is_terminal());
+    assert!(OrderStatus::Expired.is_terminal());
+    assert!(OrderStatus::ExpiredInMatch.is_terminal());
+    assert!(!OrderStatus::PartiallyFilled.is_terminal());
+    assert!(!OrderStatus::PendingCancel.is_terminal());
+
+    check_open_enum(
+      &[
+        ("REQUEST_WEIGHT", RateLimitType::RequestWeight),
+        ("ORDERS", RateLimitType::Orders),
+        ("RAW_REQUESTS", RateLimitType::RawRequests),
+      ],
+      "UNKNOWN_RL",
+    );
+    check_open_enum(
+      &[
+        ("TRANSFER", IncomeType::Transfer),
+        ("WELCOME_BONUS", IncomeType::WelcomeBonus),
+        ("REALIZED_PNL", IncomeType::RealizedPnl),
+        ("FUNDING_FEE", IncomeType::FundingFee),
+        ("COMMISSION", IncomeType::Commission),
+        ("INSURANCE_CLEAR", IncomeType::InsuranceClear),
+        ("REFERRAL_KICKBACK", IncomeType::ReferralKickback),
+        ("COMMISSION_REBATE", IncomeType::CommissionRebate),
+        ("API_REBATE", IncomeType::ApiRebate),
+        ("CONTEST_REWARD", IncomeType::ContestReward),
+        (
+          "CROSS_COLLATERAL_TRANSFER",
+          IncomeType::CrossCollateralTransfer,
+        ),
+        ("INTERNAL_TRANSFER", IncomeType::InternalTransfer),
+        ("AUTO_EXCHANGE", IncomeType::AutoExchange),
+        ("DELIVERED_SETTLEMENT", IncomeType::DeliveredSettlement),
+        ("COIN_SWAP_DEPOSIT", IncomeType::CoinSwapDeposit),
+        ("COIN_SWAP_WITHDRAW", IncomeType::CoinSwapWithdraw),
+        (
+          "POSITION_LIMIT_INCREASE_FEE",
+          IncomeType::PositionLimitIncreaseFee,
+        ),
+        ("BUILDER_FEE", IncomeType::BuilderFee),
+      ],
+      "UNKNOWN_INCOME",
+    );
+    check_open_enum(
+      &[
+        ("PENDING", BatchTransferStatus::Pending),
+        ("PROCESSING", BatchTransferStatus::Processing),
+        ("SUCCESS", BatchTransferStatus::Success),
+        ("PARTIAL_SUCCESS", BatchTransferStatus::PartialSuccess),
+        ("FAILED", BatchTransferStatus::Failed),
+      ],
+      "UNKNOWN_BATCH",
+    );
+    check_open_enum(
+      &[
+        ("NEW", ExecutionType::New),
+        ("CANCELED", ExecutionType::Canceled),
+        ("CALCULATED", ExecutionType::Calculated),
+        ("EXPIRED", ExecutionType::Expired),
+        ("TRADE", ExecutionType::Trade),
+        ("AMENDMENT", ExecutionType::Amendment),
+      ],
+      "UNKNOWN_EXEC",
+    );
+    check_open_enum(
+      &[
+        ("DEPOSIT", AccountUpdateReason::Deposit),
+        ("WITHDRAW", AccountUpdateReason::Withdraw),
+        ("ORDER", AccountUpdateReason::Order),
+        ("FUNDING_FEE", AccountUpdateReason::FundingFee),
+        ("WITHDRAW_REJECT", AccountUpdateReason::WithdrawReject),
+        ("ADJUSTMENT", AccountUpdateReason::Adjustment),
+        ("INSURANCE_CLEAR", AccountUpdateReason::InsuranceClear),
+        ("ADMIN_DEPOSIT", AccountUpdateReason::AdminDeposit),
+        ("ADMIN_WITHDRAW", AccountUpdateReason::AdminWithdraw),
+        ("MARGIN_TRANSFER", AccountUpdateReason::MarginTransfer),
+        ("MARGIN_TYPE_CHANGE", AccountUpdateReason::MarginTypeChange),
+        ("ASSET_TRANSFER", AccountUpdateReason::AssetTransfer),
+        ("AUTO_EXCHANGE", AccountUpdateReason::AutoExchange),
+        ("COIN_SWAP_DEPOSIT", AccountUpdateReason::CoinSwapDeposit),
+        ("COIN_SWAP_WITHDRAW", AccountUpdateReason::CoinSwapWithdraw),
+      ],
+      "UNKNOWN_REASON",
+    );
+
+    // Remaining WsStreamName constructors and WsControlRequest::method variants.
+    assert_eq!(WsStreamName::mark_price(&sym), "btcusdt@markPrice");
+    assert_eq!(WsStreamName::all_mark_prices(), "!markPrice@arr");
+    assert_eq!(WsStreamName::mini_ticker(&sym), "btcusdt@miniTicker");
+    assert_eq!(WsStreamName::all_mini_tickers(), "!miniTicker@arr");
+    assert_eq!(WsStreamName::ticker(&sym), "btcusdt@ticker");
+    assert_eq!(WsStreamName::all_tickers(), "!ticker@arr");
+    assert_eq!(WsStreamName::force_order(&sym), "btcusdt@forceOrder");
+    assert_eq!(WsStreamName::all_force_orders(), "!forceOrder@arr");
+    assert_eq!(
+      WsStreamName::user_stream(&ListenKey::from("lk_stream")),
+      "lk_stream"
+    );
+    assert_eq!(
+      WsStreamName::partial_depth(&sym, WsDepthLevels::Top10, None),
+      "btcusdt@depth10"
+    );
+    assert_eq!(
+      WsStreamName::partial_depth(&sym, WsDepthLevels::Top20, Some(WsDepthSpeed::Ms500)),
+      "btcusdt@depth20@500ms"
+    );
+    assert_eq!(WsStreamName::diff_depth(&sym, None), "btcusdt@depth");
+
+    assert_eq!(
+      WsControlRequest::unsubscribe(3, vec![WsStreamName::agg_trade(&sym)]).method(),
+      WsControlMethod::Unsubscribe
+    );
+    assert_eq!(
+      WsControlRequest::set_combined(4, false).method(),
+      WsControlMethod::SetProperty
+    );
+    assert_eq!(
+      WsControlRequest::get_combined(5).method(),
+      WsControlMethod::GetProperty
     );
   }
 }
@@ -1296,5 +2027,512 @@ mod serde_tests {
       assert!(unknown_status.unwrap().is_other());
       assert!(unknown_ws_field.unwrap().is_book_ticker());
     }
+  }
+
+  #[test]
+  fn serde_adapters_buffered_value_and_ws_control_edge_cases() {
+    use std::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
+
+    use serde::Deserialize;
+
+    use crate::{
+      utils::serde::{
+        BufferedValue, bool_str_or_bool, decimal_str_or_num, opt_decimal_str_or_num,
+        opt_utf8_or_int, u32_str_or_num, utf8_or_int,
+      },
+      ws::{WsDepthUpdate, WsGetPropertyParams, WsSetPropertyParams, WsStreamName},
+    };
+
+    enum TestDe {
+      None,
+      Unit,
+      Some(Box<Self>),
+      Bool(bool),
+      I64(i64),
+      U64(u64),
+      I128(i128),
+      U128(u128),
+      F64(f64),
+      Char(char),
+      Str(&'static str),
+      String(String),
+      Bytes(&'static [u8]),
+      ByteBuf(Vec<u8>),
+      Newtype(Box<Self>),
+      Enum(&'static str),
+    }
+
+    impl<'de> serde::Deserializer<'de> for TestDe {
+      type Error = serde::de::value::Error;
+
+      fn deserialize_any<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+      ) -> Result<V::Value, Self::Error> {
+        match self {
+          Self::None => visitor.visit_none(),
+          Self::Unit => visitor.visit_unit(),
+          Self::Some(inner) => visitor.visit_some(*inner),
+          Self::Bool(v) => visitor.visit_bool(v),
+          Self::I64(v) => visitor.visit_i64(v),
+          Self::U64(v) => visitor.visit_u64(v),
+          Self::I128(v) => visitor.visit_i128(v),
+          Self::U128(v) => visitor.visit_u128(v),
+          Self::F64(v) => visitor.visit_f64(v),
+          Self::Char(v) => visitor.visit_char(v),
+          Self::Str(v) => visitor.visit_str(v),
+          Self::String(v) => visitor.visit_string(v),
+          Self::Bytes(v) => visitor.visit_bytes(v),
+          Self::ByteBuf(v) => visitor.visit_byte_buf(v),
+          Self::Newtype(inner) => visitor.visit_newtype_struct(*inner),
+          Self::Enum(v) => {
+            visitor.visit_enum(serde::de::value::StringDeserializer::new(String::from(v)))
+          }
+        }
+      }
+
+      serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple
+        tuple_struct map struct enum identifier ignored_any
+      }
+    }
+
+    // Adapter serialize coverage through minimal wrappers.
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct AdapterWrap {
+      #[serde(with = "crate::utils::serde::empty_str_as_none")]
+      es: Option<Utf8Bytes>,
+      #[serde(with = "crate::utils::serde::decimal_str_or_num")]
+      dec: Decimal,
+      #[serde(with = "crate::utils::serde::opt_decimal_str_or_num")]
+      odec: Option<Decimal>,
+      #[serde(with = "crate::utils::serde::u32_str_or_num")]
+      u32v: u32,
+      #[serde(with = "crate::utils::serde::bool_str_or_bool")]
+      bv: bool,
+      #[serde(with = "crate::utils::serde::utf8_or_int")]
+      uv: Utf8Bytes,
+      #[serde(with = "crate::utils::serde::opt_utf8_or_int")]
+      ouv: Option<Utf8Bytes>,
+      #[serde(with = "crate::utils::serde::thin_vec_or_null")]
+      tv: ThinVec<u32>,
+    }
+
+    let populated = AdapterWrap {
+      es: Some(Utf8Bytes::from_static("ok")),
+      dec: Decimal::TEN,
+      odec: Some(Decimal::ONE),
+      u32v: 42,
+      bv: true,
+      uv: Utf8Bytes::from_static("id1"),
+      ouv: Some(Utf8Bytes::from_static("id2")),
+      tv: ThinVec::from(vec![1, 2]),
+    };
+    let enc_pop = serde_json::to_string(&populated).unwrap();
+    let dec_pop: AdapterWrap = serde_json::from_str(&enc_pop).unwrap();
+    assert_eq!(dec_pop.es.as_deref(), Some("ok"));
+    assert_eq!(dec_pop.dec, Decimal::TEN);
+    assert_eq!(dec_pop.odec, Some(Decimal::ONE));
+    assert_eq!(dec_pop.u32v, 42);
+    assert!(dec_pop.bv);
+    assert_eq!(dec_pop.uv.as_str(), "id1");
+    assert_eq!(dec_pop.ouv.as_deref(), Some("id2"));
+    assert_eq!(dec_pop.tv.as_slice(), &[1, 2]);
+
+    let empty_wrap = AdapterWrap {
+      es: None,
+      dec: Decimal::ZERO,
+      odec: None,
+      u32v: 0,
+      bv: false,
+      uv: Utf8Bytes::from_static("0"),
+      ouv: None,
+      tv: ThinVec::new(),
+    };
+    let enc_empty = serde_json::to_string(&empty_wrap).unwrap();
+    assert!(enc_empty.contains(r#""es":null"#));
+    assert!(enc_empty.contains(r#""odec":null"#));
+    assert!(enc_empty.contains(r#""ouv":null"#));
+    let dec_null: AdapterWrap = serde_json::from_str(
+      r#"{"es":null,"dec":"0","odec":null,"u32v":0,"bv":false,"uv":0,"ouv":null,"tv":null}"#,
+    )
+    .unwrap();
+    assert_eq!(dec_null.es, None);
+    assert_eq!(dec_null.odec, None);
+    assert_eq!(dec_null.ouv, None);
+    assert!(dec_null.tv.is_empty());
+
+    // decimal_str_or_num direct visitor branches.
+    assert_eq!(
+      decimal_str_or_num::deserialize(TestDe::I64(-7)).unwrap(),
+      Decimal::from(-7_i64)
+    );
+    assert_eq!(
+      decimal_str_or_num::deserialize(TestDe::U64(7)).unwrap(),
+      Decimal::from(7_u64)
+    );
+    assert_eq!(
+      decimal_str_or_num::deserialize(TestDe::F64(1.25)).unwrap(),
+      Decimal::from_str_exact("1.25").unwrap()
+    );
+    assert!(decimal_str_or_num::deserialize(TestDe::F64(f64::NAN)).is_err());
+    assert!(decimal_str_or_num::deserialize(TestDe::Bool(true)).is_err());
+
+    // opt_decimal_str_or_num direct + inner visitor branches.
+    assert_eq!(
+      opt_decimal_str_or_num::deserialize(TestDe::None).unwrap(),
+      None
+    );
+    assert_eq!(
+      opt_decimal_str_or_num::deserialize(TestDe::Unit).unwrap(),
+      None
+    );
+    assert_eq!(
+      opt_decimal_str_or_num::deserialize(TestDe::Str("")).unwrap(),
+      None
+    );
+    assert_eq!(
+      opt_decimal_str_or_num::deserialize(TestDe::Str("1.5")).unwrap(),
+      Some(Decimal::from_str_exact("1.5").unwrap())
+    );
+    assert_eq!(
+      opt_decimal_str_or_num::deserialize(TestDe::I64(-2)).unwrap(),
+      Some(Decimal::from(-2_i64))
+    );
+    assert_eq!(
+      opt_decimal_str_or_num::deserialize(TestDe::U64(2)).unwrap(),
+      Some(Decimal::from(2_u64))
+    );
+    assert_eq!(
+      opt_decimal_str_or_num::deserialize(TestDe::F64(1.25)).unwrap(),
+      Some(Decimal::from_str_exact("1.25").unwrap())
+    );
+    assert!(opt_decimal_str_or_num::deserialize(TestDe::Bool(true)).is_err());
+    assert_eq!(
+      opt_decimal_str_or_num::deserialize(TestDe::Some(Box::new(TestDe::Unit))).unwrap(),
+      None
+    );
+    assert_eq!(
+      opt_decimal_str_or_num::deserialize(TestDe::Some(Box::new(TestDe::None))).unwrap(),
+      None
+    );
+    assert_eq!(
+      opt_decimal_str_or_num::deserialize(TestDe::Some(Box::new(TestDe::Str("")))).unwrap(),
+      None
+    );
+    assert_eq!(
+      opt_decimal_str_or_num::deserialize(TestDe::Some(Box::new(TestDe::I64(-3)))).unwrap(),
+      Some(Decimal::from(-3_i64))
+    );
+    assert!(
+      opt_decimal_str_or_num::deserialize(TestDe::Some(Box::new(TestDe::Bool(false)))).is_err()
+    );
+
+    // u32_str_or_num visitor branches.
+    assert_eq!(u32_str_or_num::deserialize(TestDe::U64(12)).unwrap(), 12);
+    assert!(u32_str_or_num::deserialize(TestDe::U64(u64::MAX)).is_err());
+    assert_eq!(u32_str_or_num::deserialize(TestDe::I64(13)).unwrap(), 13);
+    assert!(u32_str_or_num::deserialize(TestDe::I64(-1)).is_err());
+    assert_eq!(u32_str_or_num::deserialize(TestDe::Str("14")).unwrap(), 14);
+    assert!(u32_str_or_num::deserialize(TestDe::Str("nope")).is_err());
+    assert!(u32_str_or_num::deserialize(TestDe::Bool(true)).is_err());
+
+    // bool_str_or_bool visitor branches.
+    assert!(bool_str_or_bool::deserialize(TestDe::Bool(true)).unwrap());
+    assert!(!bool_str_or_bool::deserialize(TestDe::Bool(false)).unwrap());
+    assert!(bool_str_or_bool::deserialize(TestDe::Str("true")).unwrap());
+    assert!(!bool_str_or_bool::deserialize(TestDe::Str("false")).unwrap());
+    assert!(bool_str_or_bool::deserialize(TestDe::Str("maybe")).is_err());
+    assert!(bool_str_or_bool::deserialize(TestDe::U64(1)).is_err());
+
+    // utf8_or_int & opt_utf8_or_int visitor branches.
+    assert_eq!(
+      utf8_or_int::deserialize(TestDe::String(String::from("owned"))).unwrap(),
+      "owned"
+    );
+    assert_eq!(utf8_or_int::deserialize(TestDe::I64(-9)).unwrap(), "-9");
+    assert_eq!(utf8_or_int::deserialize(TestDe::U64(9)).unwrap(), "9");
+    assert!(utf8_or_int::deserialize(TestDe::Bool(true)).is_err());
+
+    assert_eq!(opt_utf8_or_int::deserialize(TestDe::None).unwrap(), None);
+    assert_eq!(opt_utf8_or_int::deserialize(TestDe::Unit).unwrap(), None);
+    assert_eq!(
+      opt_utf8_or_int::deserialize(TestDe::Str("s"))
+        .unwrap()
+        .as_deref(),
+      Some("s")
+    );
+    assert_eq!(
+      opt_utf8_or_int::deserialize(TestDe::String(String::from("o")))
+        .unwrap()
+        .as_deref(),
+      Some("o")
+    );
+    assert_eq!(
+      opt_utf8_or_int::deserialize(TestDe::I64(-4))
+        .unwrap()
+        .as_deref(),
+      Some("-4")
+    );
+    assert_eq!(
+      opt_utf8_or_int::deserialize(TestDe::U64(4))
+        .unwrap()
+        .as_deref(),
+      Some("4")
+    );
+    assert!(opt_utf8_or_int::deserialize(TestDe::Bool(true)).is_err());
+
+    // BufferedValue deserialize + BufferedDeserializer round-trip for every variant.
+    assert!(BufferedValue::deserialize(TestDe::Enum("A")).is_err());
+
+    struct ByteBufTarget(Vec<u8>);
+
+    impl<'de> Deserialize<'de> for ByteBufTarget {
+      fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl serde::de::Visitor<'_> for V {
+          type Value = ByteBufTarget;
+          fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            f.write_str("byte buffer")
+          }
+          fn visit_byte_buf<E: serde::de::Error>(self, v: Vec<u8>) -> Result<Self::Value, E> {
+            Ok(ByteBufTarget(v))
+          }
+        }
+        deserializer.deserialize_byte_buf(V)
+      }
+    }
+
+    #[derive(Debug, PartialEq, Eq, Deserialize)]
+    struct NewtypeU64(u64);
+
+    #[derive(Debug, PartialEq, Eq, Deserialize)]
+    enum SampleEnum {
+      Unit,
+      Wrapped(u64),
+    }
+
+    let bv_none = BufferedValue::deserialize(TestDe::None).unwrap();
+    assert_eq!(
+      bv_none
+        .deserialize_into::<Option<u32>, serde::de::value::Error>()
+        .unwrap(),
+      None
+    );
+    let bv_unit = BufferedValue::deserialize(TestDe::Unit).unwrap();
+    bv_unit
+      .deserialize_into::<(), serde::de::value::Error>()
+      .unwrap();
+    let bv_some = BufferedValue::deserialize(TestDe::Some(Box::new(TestDe::U64(5)))).unwrap();
+    assert_eq!(
+      bv_some
+        .deserialize_into::<Option<u64>, serde::de::value::Error>()
+        .unwrap(),
+      Some(5)
+    );
+    let bv_bool = BufferedValue::deserialize(TestDe::Bool(true)).unwrap();
+    assert!(
+      bv_bool
+        .deserialize_into::<bool, serde::de::value::Error>()
+        .unwrap()
+    );
+    let bv_i64 = BufferedValue::deserialize(TestDe::I64(-11)).unwrap();
+    assert_eq!(
+      bv_i64
+        .deserialize_into::<i64, serde::de::value::Error>()
+        .unwrap(),
+      -11
+    );
+    let bv_u64 = BufferedValue::deserialize(TestDe::U64(11)).unwrap();
+    assert_eq!(
+      bv_u64
+        .deserialize_into::<NewtypeU64, serde::de::value::Error>()
+        .unwrap(),
+      NewtypeU64(11)
+    );
+    let bv_i128 = BufferedValue::deserialize(TestDe::I128(-12)).unwrap();
+    assert_eq!(
+      bv_i128
+        .deserialize_into::<i128, serde::de::value::Error>()
+        .unwrap(),
+      -12
+    );
+    let bv_u128 = BufferedValue::deserialize(TestDe::U128(12)).unwrap();
+    assert_eq!(
+      bv_u128
+        .deserialize_into::<u128, serde::de::value::Error>()
+        .unwrap(),
+      12
+    );
+    let bv_f64 = BufferedValue::deserialize(TestDe::F64(2.5)).unwrap();
+    assert_eq!(
+      bv_f64
+        .deserialize_into::<f64, serde::de::value::Error>()
+        .unwrap()
+        .to_bits(),
+      2.5_f64.to_bits()
+    );
+    let bv_char = BufferedValue::deserialize(TestDe::Char('z')).unwrap();
+    assert_eq!(
+      bv_char
+        .deserialize_into::<char, serde::de::value::Error>()
+        .unwrap(),
+      'z'
+    );
+    let bv_str = BufferedValue::deserialize(TestDe::Str("Unit")).unwrap();
+    assert_eq!(
+      bv_str
+        .deserialize_into::<SampleEnum, serde::de::value::Error>()
+        .unwrap(),
+      SampleEnum::Unit
+    );
+    let bv_string = BufferedValue::deserialize(TestDe::String(String::from("owned"))).unwrap();
+    assert_eq!(
+      bv_string
+        .deserialize_into::<String, serde::de::value::Error>()
+        .unwrap(),
+      "owned"
+    );
+    let bv_bytes = BufferedValue::deserialize(TestDe::Bytes(b"ab")).unwrap();
+    assert_eq!(
+      bv_bytes
+        .deserialize_into::<ByteBufTarget, serde::de::value::Error>()
+        .unwrap()
+        .0,
+      b"ab"
+    );
+    let bv_byte_buf = BufferedValue::deserialize(TestDe::ByteBuf(vec![3, 4])).unwrap();
+    assert_eq!(
+      bv_byte_buf
+        .deserialize_into::<ByteBufTarget, serde::de::value::Error>()
+        .unwrap()
+        .0
+        .as_slice(),
+      &[3, 4]
+    );
+    let bv_seq: BufferedValue = serde_json::from_str("[1,2]").unwrap();
+    assert_eq!(
+      bv_seq
+        .deserialize_into::<Vec<u64>, serde::de::value::Error>()
+        .unwrap()
+        .as_slice(),
+      &[1, 2]
+    );
+    let bv_nt = BufferedValue::deserialize(TestDe::Newtype(Box::new(TestDe::I64(8)))).unwrap();
+    let _ = bv_nt
+      .deserialize_into::<serde::de::IgnoredAny, serde::de::value::Error>()
+      .unwrap();
+    let bv_map: BufferedValue = serde_json::from_str(r#"{"Wrapped":9}"#).unwrap();
+    assert_eq!(
+      bv_map
+        .deserialize_into::<SampleEnum, serde::de::value::Error>()
+        .unwrap(),
+      SampleEnum::Wrapped(9)
+    );
+    let bv_map2: BufferedValue = serde_json::from_str(r#"{"k":7}"#).unwrap();
+    let decoded_map = bv_map2
+      .deserialize_into::<BTreeMap<String, u64>, serde::de::value::Error>()
+      .unwrap();
+    assert_eq!(decoded_map.get("k"), Some(&7));
+    let bv_bad_enum = BufferedValue::deserialize(TestDe::U64(9)).unwrap();
+    assert!(
+      bv_bad_enum
+        .deserialize_into::<SampleEnum, serde::de::value::Error>()
+        .is_err()
+    );
+
+    // Open enum serde: expecting, visit_string (known + unknown), and serialize.
+    assert!(serde_json::from_str::<ContractType>("123").is_err());
+    assert_eq!(
+      ContractType::deserialize(TestDe::String(String::from("PERPETUAL"))).unwrap(),
+      ContractType::Perpetual
+    );
+    let owned_unknown = ContractType::deserialize(TestDe::String(String::from("FUTURE_OWNED")));
+    #[cfg(feature = "strict-serde")]
+    assert!(owned_unknown.is_err());
+    #[cfg(not(feature = "strict-serde"))]
+    assert_eq!(owned_unknown.unwrap().as_str(), "FUTURE_OWNED");
+    assert_eq!(
+      serde_json::to_string(&ContractType::Perpetual).unwrap(),
+      r#""PERPETUAL""#
+    );
+
+    // WsSetPropertyParams, WsGetPropertyParams, WsControlRequest, and WsControlResult edges.
+    for bad in ["123", "[]", r#"["combined"]"#, r#"["combined",true,1]"#] {
+      assert!(serde_json::from_str::<WsSetPropertyParams>(bad).is_err());
+    }
+    for bad in ["123", "[]", r#"["combined","extra"]"#] {
+      assert!(serde_json::from_str::<WsGetPropertyParams>(bad).is_err());
+    }
+    assert_eq!(
+      serde_json::to_string(&WsControlRequest::list_subscriptions(3)).unwrap(),
+      r#"{"method":"LIST_SUBSCRIPTIONS","id":3}"#
+    );
+    assert_eq!(
+      serde_json::to_string(&WsControlRequest::unsubscribe(
+        2,
+        vec![WsStreamName::from_static("btcusdt@aggTrade")],
+      ))
+      .unwrap(),
+      r#"{"method":"UNSUBSCRIBE","params":["btcusdt@aggTrade"],"id":2}"#
+    );
+    assert_eq!(
+      serde_json::to_string(&WsControlRequest::get_combined(5)).unwrap(),
+      r#"{"method":"GET_PROPERTY","params":["combined"],"id":5}"#
+    );
+
+    // Method-first and buffered UNSUBSCRIBE / LIST_SUBSCRIPTIONS / GET_PROPERTY.
+    let unsub_fast: WsControlRequest =
+      serde_json::from_str(r#"{"method":"UNSUBSCRIBE","params":["btcusdt@aggTrade"],"id":2}"#)
+        .unwrap();
+    let unsub_rev: WsControlRequest =
+      serde_json::from_str(r#"{"params":["btcusdt@aggTrade"],"id":2,"method":"UNSUBSCRIBE"}"#)
+        .unwrap();
+    assert_eq!(unsub_fast, unsub_rev);
+    let list_with_empty: WsControlRequest =
+      serde_json::from_str(r#"{"method":"LIST_SUBSCRIPTIONS","params":{},"id":3}"#).unwrap();
+    assert_eq!(list_with_empty, WsControlRequest::list_subscriptions(3));
+    let get_fast: WsControlRequest =
+      serde_json::from_str(r#"{"method":"GET_PROPERTY","params":["combined"],"id":5}"#).unwrap();
+    assert_eq!(get_fast, WsControlRequest::get_combined(5));
+
+    // Error paths on WsControlRequest.
+    for bad in [
+      "123",
+      r#"{"method":"SUBSCRIBE","method":"UNSUBSCRIBE","id":1}"#,
+      r#"{"method":"LIST_SUBSCRIPTIONS","id":1,"id":2}"#,
+      r#"{"id":1}"#,
+      r#"{"method":"LIST_SUBSCRIPTIONS"}"#,
+      r#"{"method":"SUBSCRIBE","id":1}"#,
+    ] {
+      assert!(
+        serde_json::from_str::<WsControlRequest>(bad).is_err(),
+        "{bad}"
+      );
+    }
+
+    // WsControlResult serialize + error + visit_none.
+    assert_eq!(
+      serde_json::to_string(&WsControlResult::Bool(true)).unwrap(),
+      "true"
+    );
+    assert_eq!(
+      serde_json::to_string(&WsControlResult::Streams(ThinVec::from(vec![
+        WsStreamName::from_static("btcusdt@aggTrade"),
+      ])))
+      .unwrap(),
+      r#"["btcusdt@aggTrade"]"#
+    );
+    assert!(serde_json::from_str::<WsControlResult>("123").is_err());
+    assert_eq!(
+      WsControlResult::deserialize(TestDe::None).unwrap(),
+      WsControlResult::Null
+    );
+
+    // WsDepthUpdate::chains_after when prev_final_update_id (`pu`) is absent (Spot).
+    let spot_depth: WsDepthUpdate =
+      serde_json::from_str(r#"{"E":1,"s":"BTCUSDT","U":10,"u":12,"b":[],"a":[]}"#).unwrap();
+    assert!(!spot_depth.chains_after(UpdateId::new(9)));
   }
 }
