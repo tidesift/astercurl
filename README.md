@@ -24,7 +24,7 @@ workspace architecture covering Futures V3, Spot V3, Chase and strategy orders, 
 
 | Crate | Role |
 |-------|------|
-| [`astercurl`] | Umbrella facade re-exporting `astercurl-types` and `astercurl-proto`, plus future HTTP/WebSocket drivers and CLI |
+| [`astercurl`] | Umbrella facade re-exporting `astercurl-types`, `astercurl-proto`, and optional `tidecurl-transport` sync/async HTTP (`ureq` / `reqwest`) and WebSocket (`tungstenite` / `tokio-tungstenite`) clients |
 | [`astercurl-proto`] | Transport-blind Sans-I/O protocol core (endpoint resolution, typed V3 Futures/Spot REST codecs, weight/rate-limit tracking, WS state machines, and Aster Chain EIP-712 signing) |
 | [`astercurl-types`] | Pure `no_std` wire data models and `serde` / `strict-serde` codecs for AsterDEX's REST and WebSocket APIs |
 
