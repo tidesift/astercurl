@@ -63,6 +63,51 @@ fn core_network_headers_and_clock() {
   assert_eq!(err.field(), EndpointUrlField::FuturesRest);
 }
 
+#[test]
+fn core_display_and_unrelated_headers() {
+  use std::string::ToString;
+
+  assert_eq!(Network::Mainnet.to_string(), "mainnet");
+  assert_eq!(Network::Testnet.to_string(), "testnet");
+  assert_eq!(
+    Network::Testnet.base_url(EndpointHost::SpotRest),
+    "https://sapi.asterdex-testnet.com"
+  );
+  assert_eq!(
+    Network::Testnet.base_url(EndpointHost::ChainRest),
+    "https://chainapi.asterdex-testnet.com"
+  );
+  assert_eq!(
+    Network::Testnet.base_url(EndpointHost::FuturesWs),
+    "wss://fstream.asterdex-testnet.com"
+  );
+  assert_eq!(
+    Network::Testnet.base_url(EndpointHost::SpotWs),
+    "wss://sstream.asterdex-testnet.com"
+  );
+
+  assert_eq!(EndpointHost::FuturesRest.to_string(), "futures-rest");
+  assert_eq!(EndpointHost::SpotRest.to_string(), "spot-rest");
+  assert_eq!(EndpointHost::ChainRest.to_string(), "chain-rest");
+  assert_eq!(EndpointHost::FuturesWs.to_string(), "futures-ws");
+  assert_eq!(EndpointHost::SpotWs.to_string(), "spot-ws");
+
+  assert_eq!(
+    EndpointUrlField::FuturesRest.to_string(),
+    "futures_rest_url"
+  );
+  assert_eq!(EndpointUrlField::SpotRest.to_string(), "spot_rest_url");
+  assert_eq!(EndpointUrlField::ChainRest.to_string(), "chain_rest_url");
+  assert_eq!(EndpointUrlField::FuturesWs.to_string(), "futures_ws_url");
+  assert_eq!(EndpointUrlField::SpotWs.to_string(), "spot_ws_url");
+
+  let ignored = AsterResponseHeaders::parse([("X-Unrelated-Header", "999")]);
+  assert_eq!(ignored.used_weight_1m(), None);
+  assert_eq!(ignored.order_count_10s(), None);
+  assert_eq!(ignored.order_count_1m(), None);
+  assert_eq!(ignored.retry_after(), None);
+}
+
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod alloc_tests {
   use core::time::Duration;
@@ -302,6 +347,93 @@ mod alloc_tests {
     assert!(!book.is_synced());
     assert_eq!(book.best_bid(), None);
     assert_eq!(book.mid_price(), None);
+  }
+
+  #[test]
+  fn alloc_defaults_errors_auth_and_operation_helpers() {
+    use std::string::ToString;
+
+    use astercurl_types::{ApiError, ErrorCode};
+
+    use crate::ApiErrorResponse;
+
+    let tn = Endpoints::testnet();
+    assert_eq!(tn.network(), Network::Testnet);
+    let def_ep = Endpoints::default();
+    assert_eq!(def_ep.network(), Network::Mainnet);
+
+    let def_rl = RateLimitBudget::default();
+    assert_eq!(def_rl.config().max_weight(), 2_400);
+
+    let expired_err = ApiErrorResponse::new(
+      400,
+      ApiError::new(ErrorCode::NONCE_WINDOW_EXPIRED, "nonce window expired"),
+    );
+    assert_eq!(expired_err.message(), "nonce window expired");
+    assert!(expired_err.is_nonce_window_expired());
+    assert!(!expired_err.is_execution_unknown());
+    assert!(!expired_err.is_auth_error());
+    assert!(!expired_err.is_rate_limit());
+
+    let unknown_503 = ApiErrorResponse::new(
+      503,
+      ApiError::new(ErrorCode::UNKNOWN, "temporarily unavailable"),
+    );
+    assert!(unknown_503.is_execution_unknown());
+    let timeout_err = ApiErrorResponse::new(400, ApiError::new(ErrorCode::TIMEOUT, "timeout"));
+    assert!(timeout_err.is_execution_unknown());
+    let auth_401 = ApiErrorResponse::new(401, ApiError::new(ErrorCode::UNAUTHORIZED, "denied"));
+    assert!(auth_401.is_auth_error());
+    let ban_418 = ApiErrorResponse::new(418, ApiError::new(ErrorCode::UNKNOWN, "banned"));
+    assert!(ban_418.is_rate_limit());
+
+    let sig = sample_sig();
+    assert_eq!(sig.to_string(), sig.as_str());
+
+    let mut nonces = NonceTracker::new();
+    assert_eq!(nonces.last(), None);
+    let n1 = nonces.next_nonce(1_700_000_000_000_000);
+    assert_eq!(nonces.last(), Some(n1));
+
+    let creds = AgentCredentials::try_new(
+      "0x1111111111111111111111111111111111111111",
+      "0x2222222222222222222222222222222222222222",
+    )
+    .unwrap();
+    let signer = FixedSigner { sig };
+    let flag_req = EncodedRequest::new(
+      EndpointHost::FuturesRest,
+      HttpMethod::Get,
+      Utf8Bytes::from_static("/fapi/v3/order?flagOnly&symbol=BTCUSDT"),
+      EncodedBody::Empty,
+      AuthRequirement::AgentSigned,
+      1,
+      true,
+    );
+    assert!(flag_req.requires_agent_signature());
+    assert!(!flag_req.requires_main_wallet_signature());
+    let signed_flag = sign_agent_request(
+      flag_req,
+      &creds,
+      Network::Mainnet,
+      NonceUs::new(55),
+      None,
+      &signer,
+    )
+    .unwrap();
+    assert!(signed_flag.path_and_query().contains("flagOnly=&"));
+
+    let main_wallet_req = EncodedRequest::new(
+      EndpointHost::FuturesRest,
+      HttpMethod::Post,
+      Utf8Bytes::from_static("/fapi/v3/approveAgent"),
+      EncodedBody::Empty,
+      AuthRequirement::MainWalletSigned,
+      1,
+      false,
+    );
+    assert!(!main_wallet_req.requires_agent_signature());
+    assert!(main_wallet_req.requires_main_wallet_signature());
   }
 }
 
@@ -1083,5 +1215,1375 @@ mod serde_tests {
     assert_eq!(session.poll_event(), Some(WsEvent::Disconnected));
     assert_eq!(session.desired_subscriptions(), &[stream]);
     assert!(session.confirmed_subscriptions().is_empty());
+  }
+
+  #[test]
+  fn futures_all_operations_encode_decode_and_validation() {
+    use astercurl_types::{
+      AggTradeId, ChaseOffsetType, IncomeType, NewOrderRespType, NonceWindow, PegPriceType,
+      PositionSide, StpMode, StrategyType, TradeId, WorkingType,
+      rest::futures::{StrategyOrderRequest, UpdateChaseRequest},
+    };
+
+    use crate::http::futures::{
+      CloseListenKey, GetAggTrades, GetAllAssetLogos, GetAllOrders, GetAllPremiumIndexes,
+      GetAllPriceTickers, GetAllTickers24hr, GetMarkPriceKlines, GetPriceTicker,
+      GetRemainingNotional, GetTrades, GetUserTrades, PlaceStrategyOrder, UpdateChaseOrder,
+    };
+
+    let codec = SerdeJson;
+    let sym = Symbol::from("BTCUSDT");
+    let builder = EvmAddress::try_new("0x2222222222222222222222222222222222222222").unwrap();
+    let ts1 = TimestampMs::new(1_797_007_800_000);
+    let ts2 = TimestampMs::new(1_797_007_900_000);
+    let win = NonceWindow::try_new(5_000).unwrap();
+
+    let order_json = br#"{"orderId":424242,"symbol":"BTCUSDT","status":"NEW","clientOrderId":"cli-01","price":"95000.0","avgPrice":"0","origQty":"0.1","executedQty":"0","cumQuote":"0","timeInForce":"GTC","type":"LIMIT","reduceOnly":false,"closePosition":false,"side":"BUY","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"origType":"LIMIT","pegPriceType":"","stpMode":"","updateTime":1797007823100}"#;
+
+    // Public market data ops: weight tiers, optional params, and decode paths.
+    let ex_info = GetExchangeInfo
+      .decode(
+        200,
+        br#"{"timezone":"UTC","serverTime":1,"rateLimits":[],"exchangeFilters":[],"assets":[],"symbols":[]}"#,
+        &codec,
+      )
+      .unwrap();
+    assert_eq!(ex_info.timezone(), "UTC");
+
+    assert_eq!(
+      GetDepth::new(sym.clone()).encode(&codec).unwrap().weight(),
+      10
+    );
+    assert_eq!(
+      GetDepth::new(sym.clone())
+        .with_limit(100)
+        .encode(&codec)
+        .unwrap()
+        .weight(),
+      5
+    );
+    let depth_op = GetDepth::new(sym.clone()).with_limit(500);
+    assert_eq!(depth_op.encode(&codec).unwrap().weight(), 10);
+    assert_eq!(
+      depth_op
+        .decode(200, br#"{"lastUpdateId":1,"bids":[],"asks":[]}"#, &codec)
+        .unwrap()
+        .last_update_id(),
+      UpdateId::new(1)
+    );
+
+    let trades_op = GetTrades::new(sym.clone()).with_limit(50);
+    assert_eq!(
+      trades_op.encode(&codec).unwrap().path_and_query(),
+      "/fapi/v3/trades?symbol=BTCUSDT&limit=50"
+    );
+    assert!(trades_op.decode(200, b"[]", &codec).unwrap().is_empty());
+
+    let agg_op = GetAggTrades::new(sym.clone())
+      .with_from_id(AggTradeId::new(10))
+      .with_start_time(ts1)
+      .with_end_time(ts2)
+      .with_limit(100);
+    let agg_req = agg_op.encode(&codec).unwrap();
+    assert!(agg_req.path_and_query().contains("fromId=10"));
+    assert!(agg_req.path_and_query().contains("startTime=1797007800000"));
+    assert!(agg_req.path_and_query().contains("endTime=1797007900000"));
+    assert!(agg_req.path_and_query().contains("limit=100"));
+    assert!(agg_op.decode(200, b"[]", &codec).unwrap().is_empty());
+
+    assert_eq!(
+      GetKlines::new(sym.clone(), KlineInterval::M1)
+        .with_limit(50)
+        .encode(&codec)
+        .unwrap()
+        .weight(),
+      1
+    );
+    assert_eq!(
+      GetKlines::new(sym.clone(), KlineInterval::M1)
+        .with_limit(500)
+        .encode(&codec)
+        .unwrap()
+        .weight(),
+      5
+    );
+    let klines_op = GetKlines::new(sym.clone(), KlineInterval::M5)
+      .with_start_time(ts1)
+      .with_end_time(ts2)
+      .with_limit(1_500);
+    let klines_req = klines_op.encode(&codec).unwrap();
+    assert_eq!(klines_req.weight(), 10);
+    assert!(klines_req.path_and_query().contains("startTime="));
+    assert!(klines_req.path_and_query().contains("endTime="));
+    assert!(klines_op.decode(200, b"[]", &codec).unwrap().is_empty());
+
+    let idx_klines = GetIndexPriceKlines::new(sym.clone(), KlineInterval::H1)
+      .with_start_time(ts1)
+      .with_end_time(ts2)
+      .with_limit(100);
+    assert!(
+      idx_klines
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .contains("limit=100")
+    );
+    assert!(idx_klines.decode(200, b"[]", &codec).unwrap().is_empty());
+
+    let mark_klines = GetMarkPriceKlines::new(sym.clone(), KlineInterval::H4)
+      .with_start_time(ts1)
+      .with_end_time(ts2)
+      .with_limit(100);
+    assert!(
+      mark_klines
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .starts_with("/fapi/v3/markPriceKlines?symbol=BTCUSDT")
+    );
+    assert!(mark_klines.decode(200, b"[]", &codec).unwrap().is_empty());
+
+    let prem = GetPremiumIndex::new(sym.clone())
+      .decode(
+        200,
+        br#"{"symbol":"BTCUSDT","markPrice":"1","indexPrice":"1","estimatedSettlePrice":"1","lastFundingRate":"0","interestRate":"0","nextFundingTime":1,"time":1}"#,
+        &codec,
+      )
+      .unwrap();
+    assert_eq!(prem.symbol(), &sym);
+    assert_eq!(
+      GetAllPremiumIndexes
+        .encode(&codec)
+        .unwrap()
+        .path_and_query(),
+      "/fapi/v3/premiumIndex"
+    );
+    assert!(
+      GetAllPremiumIndexes
+        .decode(200, b"[]", &codec)
+        .unwrap()
+        .is_empty()
+    );
+
+    let fr_op = GetFundingRate::new()
+      .with_symbol(sym.clone())
+      .with_start_time(ts1)
+      .with_end_time(ts2)
+      .with_limit(50);
+    let fr_req = fr_op.encode(&codec).unwrap();
+    assert!(fr_req.path_and_query().contains("startTime="));
+    assert!(fr_req.path_and_query().contains("endTime="));
+    assert!(fr_op.decode(200, b"[]", &codec).unwrap().is_empty());
+    assert!(
+      GetFundingInfo
+        .decode(200, b"[]", &codec)
+        .unwrap()
+        .is_empty()
+    );
+
+    let t24 = GetTicker24hr::new(sym.clone())
+      .decode(
+        200,
+        br#"{"symbol":"BTCUSDT","priceChange":"1","priceChangePercent":"1","weightedAvgPrice":"1","lastPrice":"1","lastQty":"1","openPrice":"1","highPrice":"1","lowPrice":"1","volume":"1","quoteVolume":"1","openTime":1,"closeTime":2,"firstId":1,"lastId":2,"count":2}"#,
+        &codec,
+      )
+      .unwrap();
+    assert_eq!(t24.count(), 2);
+    assert_eq!(GetAllTickers24hr.encode(&codec).unwrap().weight(), 40);
+    assert!(
+      GetAllTickers24hr
+        .decode(200, b"[]", &codec)
+        .unwrap()
+        .is_empty()
+    );
+
+    let pt_op = GetPriceTicker::new(sym.clone());
+    assert_eq!(
+      pt_op.encode(&codec).unwrap().path_and_query(),
+      "/fapi/v3/ticker/price?symbol=BTCUSDT"
+    );
+    assert_eq!(
+      pt_op
+        .decode(200, br#"{"symbol":"BTCUSDT","price":"1","time":1}"#, &codec)
+        .unwrap()
+        .symbol(),
+      &sym
+    );
+    assert_eq!(GetAllPriceTickers.encode(&codec).unwrap().weight(), 2);
+    assert!(
+      GetAllPriceTickers
+        .decode(200, b"[]", &codec)
+        .unwrap()
+        .is_empty()
+    );
+
+    assert_eq!(
+      GetBookTicker::new(sym.clone())
+        .decode(
+          200,
+          br#"{"symbol":"BTCUSDT","bidPrice":"1","bidQty":"1","askPrice":"2","askQty":"1"}"#,
+          &codec,
+        )
+        .unwrap()
+        .symbol(),
+      &sym
+    );
+    assert!(
+      GetAllBookTickers
+        .decode(200, b"[]", &codec)
+        .unwrap()
+        .is_empty()
+    );
+
+    let idx_ref = crate::http::futures::GetIndexReferences::new(sym.clone());
+    assert_eq!(
+      idx_ref.encode(&codec).unwrap().path_and_query(),
+      "/fapi/v3/indexreferences?symbol=BTCUSDT"
+    );
+    assert_eq!(
+      idx_ref
+        .decode(
+          200,
+          br#"{"symbol":"BTCUSDT","time":1,"constituents":[]}"#,
+          &codec
+        )
+        .unwrap()
+        .symbol(),
+      &sym
+    );
+
+    let rem_op = GetRemainingNotional::new(sym.clone());
+    assert_eq!(
+      rem_op.encode(&codec).unwrap().path_and_query(),
+      "/fapi/v3/remainingOpenableNotionalValue?symbol=BTCUSDT"
+    );
+    assert_eq!(
+      rem_op
+        .decode(
+          200,
+          br#"{"symbol":"BTCUSDT","remainingOpenableNotionalValue":"10"}"#,
+          &codec,
+        )
+        .unwrap()
+        .symbol(),
+      &sym
+    );
+
+    assert_eq!(
+      GetAllAssetLogos.encode(&codec).unwrap().path_and_query(),
+      "/fapi/v3/common/asset/all-asset-logo"
+    );
+    assert!(
+      GetAllAssetLogos
+        .decode(200, b"[]", &codec)
+        .unwrap()
+        .is_empty()
+    );
+
+    // PlaceOrder with every optional parameter + decode.
+    let full_order = NewOrderRequest::new(sym.clone(), OrderSide::Buy, OrderType::Limit)
+      .with_position_side(PositionSide::Long)
+      .with_time_in_force(TimeInForce::Gtc)
+      .with_quantity(Decimal::ONE)
+      .with_reduce_only(false)
+      .with_price(Decimal::TEN)
+      .with_new_client_order_id(ClientOrderId::try_new("full-01").unwrap())
+      .with_stop_price(Decimal::from(9_u32))
+      .with_close_position(false)
+      .with_activation_price(Decimal::from(11_u32))
+      .with_callback_rate(Decimal::from_str("0.5").unwrap())
+      .with_working_type(WorkingType::MarkPrice)
+      .with_price_protect(true)
+      .with_new_order_resp_type(NewOrderRespType::Result)
+      .with_peg_price_type(PegPriceType::Queue1)
+      .with_stp_mode(StpMode::ExpireBoth)
+      .with_builder(builder.clone())
+      .with_fee_rate(Decimal::from_str("0.0005").unwrap())
+      .with_nonce_window(win);
+    let place_op = PlaceOrder::new(full_order.clone());
+    let place_req = place_op.encode(&codec).unwrap();
+    let place_body = core::str::from_utf8(place_req.body().as_bytes()).unwrap();
+    for key in [
+      "positionSide=LONG",
+      "reduceOnly=false",
+      "stopPrice=9",
+      "closePosition=false",
+      "activationPrice=11",
+      "callbackRate=0.5",
+      "workingType=MARK_PRICE",
+      "priceProtect=true",
+      "newOrderRespType=RESULT",
+      "pegPriceType=QUEUE_1",
+      "stpMode=EXPIRE_BOTH",
+      "builder=0x2222",
+      "feeRate=0.0005",
+      "nonceWindow=5000",
+    ] {
+      assert!(place_body.contains(key), "missing {key} in {place_body}");
+    }
+    assert_eq!(
+      place_op.decode(200, order_json, &codec).unwrap().order_id(),
+      OrderId::new(424_242)
+    );
+
+    // ModifyOrder / QueryOrder / CancelOrder / GuardedCancelOrder / GetOpenOrders / GetAllOrders.
+    let mod_op = ModifyOrder::new(
+      ModifyOrderRequest::new(sym.clone(), OrderSide::Buy, Decimal::ONE, Decimal::TEN)
+        .with_order_id(OrderId::new(1))
+        .with_orig_client_order_id(ClientOrderId::from_static("cli-01"))
+        .with_nonce_window(win),
+    );
+    let mod_req = mod_op.encode(&codec).unwrap();
+    assert_eq!(mod_req.method(), HttpMethod::Put);
+    assert!(
+      core::str::from_utf8(mod_req.body().as_bytes())
+        .unwrap()
+        .contains("nonceWindow=5000")
+    );
+    assert_eq!(
+      mod_op.decode(200, order_json, &codec).unwrap().order_id(),
+      OrderId::new(424_242)
+    );
+
+    let query_op = QueryOrder::new(sym.clone())
+      .with_order_id(OrderId::new(1))
+      .with_orig_client_order_id(ClientOrderId::from_static("cli-01"));
+    assert!(
+      query_op
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .contains("origClientOrderId=cli-01")
+    );
+    assert_eq!(
+      query_op.decode(200, order_json, &codec).unwrap().order_id(),
+      OrderId::new(424_242)
+    );
+
+    let cancel_op = CancelOrder::new(sym.clone())
+      .with_order_id(OrderId::new(1))
+      .with_orig_client_order_id(ClientOrderId::from_static("cli-01"));
+    assert!(
+      cancel_op
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .contains("origClientOrderId=cli-01")
+    );
+    assert_eq!(
+      cancel_op
+        .decode(200, order_json, &codec)
+        .unwrap()
+        .order_id(),
+      OrderId::new(424_242)
+    );
+
+    assert!(
+      GuardedCancelOrder::new(GuardedCancelOrderRequest::new(sym.clone()))
+        .encode(&codec)
+        .is_err()
+    );
+    let gc_op = GuardedCancelOrder::new(
+      GuardedCancelOrderRequest::new(sym.clone())
+        .with_order_id(OrderId::new(1))
+        .with_orig_client_order_id(ClientOrderId::from_static("cli-01"))
+        .with_nonce_window(win),
+    );
+    let gc_req = gc_op.encode(&codec).unwrap();
+    assert!(gc_req.path_and_query().contains("origClientOrderId=cli-01"));
+    assert!(gc_req.path_and_query().contains("nonceWindow=5000"));
+    assert_eq!(
+      gc_op.decode(200, order_json, &codec).unwrap().order_id(),
+      OrderId::new(424_242)
+    );
+
+    assert!(
+      GetOpenOrders::new()
+        .decode(200, b"[]", &codec)
+        .unwrap()
+        .is_empty()
+    );
+
+    let all_orders = GetAllOrders::new(sym.clone())
+      .with_order_id(OrderId::new(1))
+      .with_start_time(ts1)
+      .with_end_time(ts2)
+      .with_limit(50);
+    assert!(
+      all_orders
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .contains("limit=50")
+    );
+    assert!(all_orders.decode(200, b"[]", &codec).unwrap().is_empty());
+
+    // PlaceChaseOrder / UpdateChaseOrder / PlaceStrategyOrder.
+    let bad_chase_cid = ChaseOrderRequest::new(
+      sym.clone(),
+      OrderSide::Buy,
+      Decimal::ONE,
+      ChaseQuantityUnit::Base,
+    )
+    .with_new_client_order_id(ClientOrderId::from("bad space"));
+    assert!(matches!(
+      PlaceChaseOrder::new(bad_chase_cid).encode(&codec),
+      Err(EncodeError::InvalidClientOrderId(_))
+    ));
+    let bad_chase_fee = ChaseOrderRequest::new(
+      sym.clone(),
+      OrderSide::Buy,
+      Decimal::ONE,
+      ChaseQuantityUnit::Base,
+    )
+    .with_fee_rate(Decimal::from_str("0.01").unwrap());
+    assert!(matches!(
+      PlaceChaseOrder::new(bad_chase_fee).encode(&codec),
+      Err(EncodeError::InvalidBuilderFee(_))
+    ));
+    let chase_op = PlaceChaseOrder::new(
+      ChaseOrderRequest::new(
+        sym.clone(),
+        OrderSide::Buy,
+        Decimal::ONE,
+        ChaseQuantityUnit::Quote,
+      )
+      .with_position_side(PositionSide::Long)
+      .with_reduce_only(true)
+      .with_chase_offset(Decimal::from_str("0.5").unwrap())
+      .with_max_chase_offset(Decimal::from_str("0.02").unwrap())
+      .with_max_chase_offset_type(ChaseOffsetType::Percentage)
+      .with_new_client_order_id(ClientOrderId::from_static("chase-1"))
+      .with_stp_mode(StpMode::ExpireMaker)
+      .with_builder(builder.clone())
+      .with_fee_rate(Decimal::from_str("0.0005").unwrap())
+      .with_nonce_window(win),
+    );
+    let chase_req = chase_op.encode(&codec).unwrap();
+    assert!(
+      core::str::from_utf8(chase_req.body().as_bytes())
+        .unwrap()
+        .contains("maxChaseOffsetType=PERCENTAGE")
+    );
+    assert_eq!(
+      chase_op.decode(200, order_json, &codec).unwrap().order_id(),
+      OrderId::new(424_242)
+    );
+
+    assert!(
+      UpdateChaseOrder::new(UpdateChaseRequest::new(sym.clone()))
+        .encode(&codec)
+        .is_err()
+    );
+    let upd_chase_op = UpdateChaseOrder::new(
+      UpdateChaseRequest::new(sym.clone())
+        .with_order_id(OrderId::new(1))
+        .with_orig_client_order_id(ClientOrderId::from_static("chase-1"))
+        .with_quantity(Decimal::TEN)
+        .with_chase_offset(Decimal::ONE)
+        .with_max_chase_offset(Decimal::from(5_u32))
+        .with_max_chase_offset_type(ChaseOffsetType::Absolute)
+        .with_nonce_window(win),
+    );
+    let upd_chase_req = upd_chase_op.encode(&codec).unwrap();
+    assert_eq!(upd_chase_req.path_and_query(), "/fapi/v3/updateChase");
+    assert_eq!(
+      upd_chase_op
+        .decode(200, order_json, &codec)
+        .unwrap()
+        .order_id(),
+      OrderId::new(424_242)
+    );
+
+    assert!(
+      PlaceStrategyOrder::new(StrategyOrderRequest::new(
+        sym.clone(),
+        StrategyType::Oto,
+        ThinVec::new(),
+      ))
+      .encode(&codec)
+      .is_err()
+    );
+    assert!(matches!(
+      PlaceStrategyOrder::new(StrategyOrderRequest::new(
+        sym.clone(),
+        StrategyType::Oto,
+        ThinVec::from(vec![
+          NewOrderRequest::new(sym.clone(), OrderSide::Buy, OrderType::Market)
+            .with_new_client_order_id(ClientOrderId::from("bad space")),
+        ]),
+      ))
+      .encode(&codec),
+      Err(EncodeError::InvalidClientOrderId(_))
+    ));
+    assert!(matches!(
+      PlaceStrategyOrder::new(
+        StrategyOrderRequest::new(
+          sym.clone(),
+          StrategyType::Oto,
+          ThinVec::from(vec![full_order.clone()]),
+        )
+        .with_fee_rate(Decimal::from_str("0.01").unwrap()),
+      )
+      .encode(&codec),
+      Err(EncodeError::InvalidBuilderFee(_))
+    ));
+    let strat_op = PlaceStrategyOrder::new(
+      StrategyOrderRequest::new(
+        sym.clone(),
+        StrategyType::Otoco,
+        ThinVec::from(vec![full_order]),
+      )
+      .with_builder(builder)
+      .with_fee_rate(Decimal::from_str("0.0005").unwrap())
+      .with_nonce_window(win),
+    );
+    assert_eq!(
+      strat_op.encode(&codec).unwrap().path_and_query(),
+      "/fapi/v3/placeStrategyOrder"
+    );
+    assert_eq!(
+      strat_op.decode(200, order_json, &codec).unwrap().order_id(),
+      OrderId::new(424_242)
+    );
+
+    // Account / trades / income / brackets / commission / MMP / transfer / listenKey.
+    assert!(GetBalance.decode(200, b"[]", &codec).unwrap().is_empty());
+    let acct_json = br#"{"feeTier":0,"canTrade":true,"canDeposit":true,"canWithdraw":true,"updateTime":1,"multiAssetsMargin":true,"totalInitialMargin":"0","totalMaintMargin":"0","totalWalletBalance":"0","totalUnrealizedProfit":"0","totalMarginBalance":"0","totalPositionInitialMargin":"0","totalOpenOrderInitialMargin":"0","totalCrossWalletBalance":"0","totalCrossUnPnl":"0","availableBalance":"0","maxWithdrawAmount":"0","assets":[],"positions":[]}"#;
+    assert!(
+      GetAccountInfo
+        .decode(200, acct_json, &codec)
+        .unwrap()
+        .can_trade()
+    );
+
+    let pr_op = GetPositionRisk::new().with_symbol(sym.clone());
+    assert!(
+      pr_op
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .contains("symbol=BTCUSDT")
+    );
+    assert!(pr_op.decode(200, b"[]", &codec).unwrap().is_empty());
+
+    let ut_op = GetUserTrades::new(sym.clone())
+      .with_start_time(ts1)
+      .with_end_time(ts2)
+      .with_from_id(TradeId::new(5))
+      .with_limit(50);
+    assert!(
+      ut_op
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .contains("fromId=5")
+    );
+    assert!(ut_op.decode(200, b"[]", &codec).unwrap().is_empty());
+
+    let inc_op = GetIncome::new()
+      .with_symbol(sym.clone())
+      .with_income_type(IncomeType::FundingFee)
+      .with_start_time(ts1)
+      .with_end_time(ts2)
+      .with_limit(20);
+    assert!(
+      inc_op
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .contains("incomeType=FUNDING_FEE")
+    );
+    assert!(inc_op.decode(200, b"[]", &codec).unwrap().is_empty());
+
+    let inc_page_op = GetIncomePage::new()
+      .with_symbol(sym.clone())
+      .with_income_type(IncomeType::BuilderFee)
+      .with_start_time(ts1)
+      .with_end_time(ts2)
+      .with_page(1)
+      .with_limit(20);
+    assert!(
+      inc_page_op
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .contains("incomeType=BUILDER_FEE")
+    );
+    assert_eq!(
+      inc_page_op
+        .decode(
+          200,
+          br#"{"total":0,"page":1,"limit":20,"hasMore":false,"rows":[]}"#,
+          &codec,
+        )
+        .unwrap()
+        .total(),
+      0
+    );
+
+    let lb_op = GetLeverageBrackets::new().with_symbol(sym.clone());
+    assert!(
+      lb_op
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .contains("symbol=BTCUSDT")
+    );
+    assert!(lb_op.decode(200, b"[]", &codec).unwrap().is_empty());
+
+    assert_eq!(
+      GetCommissionRate::new(sym.clone())
+        .decode(
+          200,
+          br#"{"symbol":"BTCUSDT","makerCommissionRate":"0.0001","takerCommissionRate":"0.00035"}"#,
+          &codec,
+        )
+        .unwrap()
+        .symbol(),
+      &sym
+    );
+
+    let set_mmp = SetMmpConfig::new(
+      MmpConfig::new(sym.clone(), 5_000, 10_000)
+        .with_qty_limit(Decimal::TEN)
+        .with_value_limit(Decimal::from(100_u32))
+        .with_delta_limit(Decimal::ONE),
+    );
+    let set_mmp_req = set_mmp.encode(&codec).unwrap();
+    let mmp_body = core::str::from_utf8(set_mmp_req.body().as_bytes()).unwrap();
+    assert!(mmp_body.contains("qtyLimit=10"));
+    assert!(mmp_body.contains("valueLimit=100"));
+    assert!(mmp_body.contains("deltaLimit=1"));
+    assert_eq!(set_mmp.decode(200, b"{}", &codec).unwrap(), Empty);
+    assert_eq!(
+      GetMmpConfig::new(sym.clone())
+        .decode(
+          200,
+          br#"{"symbol":"BTCUSDT","windowTimeInMilliseconds":5000,"frozenTimeInMilliseconds":10000}"#,
+          &codec,
+        )
+        .unwrap()
+        .window_time_in_milliseconds(),
+      5_000
+    );
+    assert_eq!(
+      ResetMmp::new(sym).decode(200, b"{}", &codec).unwrap(),
+      Empty
+    );
+
+    assert!(matches!(
+      WalletTransfer::new(WalletTransferRequest::new(
+        Decimal::TEN,
+        Asset::from("USDT"),
+        ClientTranId::from(""),
+        WalletTransferKind::FutureSpot,
+      ))
+      .encode(&codec),
+      Err(EncodeError::InvalidClientTranId(_))
+    ));
+    let wt_op = WalletTransfer::new(WalletTransferRequest::new(
+      Decimal::TEN,
+      Asset::from("USDT"),
+      ClientTranId::try_new_wallet("tx-2").unwrap(),
+      WalletTransferKind::SpotFuture,
+    ));
+    assert_eq!(
+      wt_op
+        .decode(200, br#"{"tranId":999,"status":"SUCCESS"}"#, &codec)
+        .unwrap()
+        .tran_id(),
+      "999"
+    );
+
+    assert_eq!(
+      CreateListenKey
+        .decode(200, br#"{"listenKey":"lk_1"}"#, &codec)
+        .unwrap()
+        .listen_key()
+        .as_str(),
+      "lk_1"
+    );
+    assert_eq!(
+      KeepaliveListenKey.decode(200, b"{}", &codec).unwrap(),
+      Empty
+    );
+    assert_eq!(
+      CloseListenKey.encode(&codec).unwrap().method(),
+      HttpMethod::Delete
+    );
+    assert_eq!(CloseListenKey.decode(200, b"{}", &codec).unwrap(), Empty);
+  }
+
+  #[test]
+  fn builder_spot_and_chain_all_operations_encode_and_decode() {
+    use astercurl_types::{
+      AggTradeId, NewOrderRespType, NonceWindow, StpMode, TradeId, Utf8Bytes,
+      rest::chain::ChainTransferRequest,
+    };
+
+    use crate::http::{
+      builder::{RegisterAndApproveAgent, UpdateBuilder},
+      chain::{GetClaimableRewards, SubmitChainTransfer},
+      spot::{
+        CloseSpotListenKey, GetAllSpotBookTickers, GetAllSpotPriceTickers, GetSpotAggTrades,
+        GetSpotBookTicker, GetSpotOpenOrders, GetSpotPriceTicker, GetSpotServerTime, GetSpotTrades,
+        GetSpotUserTrades, KeepaliveSpotListenKey,
+      },
+    };
+
+    let codec = SerdeJson;
+    let user = WalletAddress::try_new("0x1111111111111111111111111111111111111111").unwrap();
+    let agent = EvmAddress::try_new("0x2222222222222222222222222222222222222222").unwrap();
+    let sym = Symbol::from("ASTERUSDT");
+    let ts1 = TimestampMs::new(1_797_007_800_000);
+    let ts2 = TimestampMs::new(1_797_007_900_000);
+    let win = NonceWindow::try_new(5_000).unwrap();
+
+    // Builder ops.
+    let approve_agent_req = ApproveAgentRequest::new(
+      AsterChainNetwork::Mainnet,
+      user.clone(),
+      Utf8Bytes::from_static("bot"),
+      agent.clone(),
+      TimestampMs::new(1_900_000_000_000),
+      true,
+      true,
+      true,
+      NonceUs::new(1),
+      ChainId::new(56),
+    )
+    .with_ip_whitelist(Utf8Bytes::from_static("1.2.3.4"))
+    .with_signature(Utf8Bytes::from_static("0xsig"));
+    let approve_op = ApproveAgent::new(approve_agent_req.clone());
+    assert!(
+      core::str::from_utf8(approve_op.encode(&codec).unwrap().body().as_bytes())
+        .unwrap()
+        .contains("signature=0xsig")
+    );
+    assert_eq!(approve_op.decode(200, b"{}", &codec).unwrap(), Empty);
+
+    let reg_op = RegisterAndApproveAgent::new(approve_agent_req);
+    assert_eq!(
+      reg_op.encode(&codec).unwrap().path_and_query(),
+      "/fapi/v3/registerAndApproveAgent"
+    );
+    assert_eq!(reg_op.decode(200, b"{}", &codec).unwrap(), Empty);
+    assert!(GetAgents.decode(200, b"[]", &codec).unwrap().is_empty());
+
+    let ok_builder = ApproveBuilderRequest::new(
+      AsterChainNetwork::Mainnet,
+      user.clone(),
+      agent.clone(),
+      Decimal::from_str("0.001").unwrap(),
+      Utf8Bytes::from_static("builder"),
+      NonceUs::new(2),
+      ChainId::new(56),
+    )
+    .with_signature(Utf8Bytes::from_static("0xbsig"));
+    let ab_op = ApproveBuilder::new(ok_builder.clone());
+    assert!(
+      core::str::from_utf8(ab_op.encode(&codec).unwrap().body().as_bytes())
+        .unwrap()
+        .contains("signature=0xbsig")
+    );
+    assert_eq!(ab_op.decode(200, b"{}", &codec).unwrap(), Empty);
+
+    let ub_op = UpdateBuilder::new(ok_builder);
+    assert_eq!(
+      ub_op.encode(&codec).unwrap().path_and_query(),
+      "/fapi/v3/updateBuilder"
+    );
+    assert_eq!(ub_op.decode(200, b"{}", &codec).unwrap(), Empty);
+
+    let empty_page = br#"{"total":0,"currentPage":1,"totalPages":0,"pageSize":50,"hasMore":false}"#;
+    assert_eq!(
+      GetApprovedBuilderUsers::new()
+        .decode(200, empty_page, &codec)
+        .unwrap()
+        .total(),
+      0
+    );
+    let bcomm = GetBuilderCommissions::new()
+      .with_symbol(sym.clone())
+      .with_start_time(ts1)
+      .with_end_time(ts2)
+      .with_page(1)
+      .with_page_size(50);
+    assert!(
+      bcomm
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .contains("pageSize=50")
+    );
+    assert_eq!(bcomm.decode(200, empty_page, &codec).unwrap().total(), 0);
+
+    let btrades = GetBuilderUserTrades::new()
+      .with_symbol(sym.clone())
+      .with_start_time(ts1)
+      .with_end_time(ts2)
+      .with_page(1)
+      .with_page_size(50);
+    assert!(
+      btrades
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .contains("pageSize=50")
+    );
+    assert_eq!(btrades.decode(200, empty_page, &codec).unwrap().total(), 0);
+
+    // Spot ops.
+    assert_eq!(SpotPing.decode(200, b"{}", &codec).unwrap(), Empty);
+    assert_eq!(
+      GetSpotServerTime.encode(&codec).unwrap().path_and_query(),
+      "/api/v3/time"
+    );
+    assert_eq!(
+      GetSpotServerTime
+        .decode(200, br#"{"serverTime":1}"#, &codec)
+        .unwrap()
+        .server_time(),
+      TimestampMs::new(1)
+    );
+    let spot_ex = GetSpotExchangeInfo::new().with_symbol(sym.clone());
+    assert!(
+      spot_ex
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .contains("symbol=ASTERUSDT")
+    );
+    assert_eq!(
+      spot_ex
+        .decode(
+          200,
+          br#"{"timezone":"UTC","serverTime":1,"rateLimits":[],"exchangeFilters":[],"symbols":[]}"#,
+          &codec,
+        )
+        .unwrap()
+        .timezone(),
+      "UTC"
+    );
+
+    assert_eq!(
+      GetSpotDepth::new(sym.clone())
+        .with_limit(200)
+        .encode(&codec)
+        .unwrap()
+        .weight(),
+      5
+    );
+    assert_eq!(
+      GetSpotDepth::new(sym.clone())
+        .with_limit(1_000)
+        .encode(&codec)
+        .unwrap()
+        .weight(),
+      10
+    );
+    assert_eq!(
+      GetSpotDepth::new(sym.clone())
+        .with_limit(5_000)
+        .encode(&codec)
+        .unwrap()
+        .weight(),
+      50
+    );
+
+    let spot_trades = GetSpotTrades::new(sym.clone()).with_limit(25);
+    assert!(
+      spot_trades
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .contains("limit=25")
+    );
+    assert!(spot_trades.decode(200, b"[]", &codec).unwrap().is_empty());
+
+    let spot_agg = GetSpotAggTrades::new(sym.clone())
+      .with_from_id(AggTradeId::new(1))
+      .with_start_time(ts1)
+      .with_end_time(ts2)
+      .with_limit(25);
+    assert!(
+      spot_agg
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .contains("fromId=1")
+    );
+    assert!(spot_agg.decode(200, b"[]", &codec).unwrap().is_empty());
+
+    let spot_klines = GetSpotKlines::new(sym.clone(), KlineInterval::M15)
+      .with_start_time(ts1)
+      .with_end_time(ts2)
+      .with_limit(25);
+    assert!(
+      spot_klines
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .contains("limit=25")
+    );
+    assert!(spot_klines.decode(200, b"[]", &codec).unwrap().is_empty());
+
+    let spot_pt = GetSpotPriceTicker::new(sym.clone());
+    assert_eq!(
+      spot_pt.encode(&codec).unwrap().path_and_query(),
+      "/api/v3/ticker/price?symbol=ASTERUSDT"
+    );
+    assert_eq!(
+      spot_pt
+        .decode(200, br#"{"symbol":"ASTERUSDT","price":"2.0"}"#, &codec)
+        .unwrap()
+        .symbol(),
+      &sym
+    );
+    assert_eq!(GetAllSpotPriceTickers.encode(&codec).unwrap().weight(), 2);
+    assert!(
+      GetAllSpotPriceTickers
+        .decode(200, b"[]", &codec)
+        .unwrap()
+        .is_empty()
+    );
+
+    let spot_bt = GetSpotBookTicker::new(sym.clone());
+    assert_eq!(
+      spot_bt.encode(&codec).unwrap().path_and_query(),
+      "/api/v3/ticker/bookTicker?symbol=ASTERUSDT"
+    );
+    assert_eq!(
+      spot_bt
+        .decode(
+          200,
+          br#"{"symbol":"ASTERUSDT","bidPrice":"1","bidQty":"1","askPrice":"2","askQty":"1"}"#,
+          &codec,
+        )
+        .unwrap()
+        .symbol(),
+      &sym
+    );
+    assert_eq!(GetAllSpotBookTickers.encode(&codec).unwrap().weight(), 2);
+    assert!(
+      GetAllSpotBookTickers
+        .decode(200, b"[]", &codec)
+        .unwrap()
+        .is_empty()
+    );
+
+    let spot_order_json = br#"{"symbol":"ASTERUSDT","orderId":888,"clientOrderId":"spot-01","price":"2.0","origQty":"5.0","executedQty":"0","status":"NEW","timeInForce":"GTC","type":"LIMIT","side":"BUY"}"#;
+    assert!(matches!(
+      PlaceSpotOrder::new(
+        SpotOrderRequest::new(sym.clone(), OrderSide::Buy, OrderType::Limit)
+          .with_new_client_order_id(ClientOrderId::from("bad space")),
+      )
+      .encode(&codec),
+      Err(EncodeError::InvalidClientOrderId(_))
+    ));
+    assert!(matches!(
+      PlaceSpotOrder::new(
+        SpotOrderRequest::new(sym.clone(), OrderSide::Buy, OrderType::Limit)
+          .with_fee_rate(Decimal::from_str("0.02").unwrap()),
+      )
+      .encode(&codec),
+      Err(EncodeError::InvalidBuilderFee(_))
+    ));
+    let full_spot_order = PlaceSpotOrder::new(
+      SpotOrderRequest::new(sym.clone(), OrderSide::Buy, OrderType::Limit)
+        .with_time_in_force(TimeInForce::Gtc)
+        .with_quantity(Decimal::TEN)
+        .with_quote_order_qty(Decimal::from(20_u32))
+        .with_price(Decimal::from(2_u32))
+        .with_new_client_order_id(ClientOrderId::from_static("spot-01"))
+        .with_stop_price(Decimal::ONE)
+        .with_iceberg_qty(Decimal::from(5_u32))
+        .with_new_order_resp_type(NewOrderRespType::Full)
+        .with_stp_mode(StpMode::ExpireTaker)
+        .with_builder(agent)
+        .with_fee_rate(Decimal::from_str("0.005").unwrap())
+        .with_nonce_window(win),
+    );
+    let spot_body_bytes = full_spot_order.encode(&codec).unwrap();
+    let spot_body = core::str::from_utf8(spot_body_bytes.body().as_bytes()).unwrap();
+    for key in [
+      "quoteOrderQty=20",
+      "stopPrice=1",
+      "icebergQty=5",
+      "newOrderRespType=FULL",
+      "stpMode=EXPIRE_TAKER",
+      "feeRate=0.005",
+      "nonceWindow=5000",
+    ] {
+      assert!(spot_body.contains(key), "missing {key} in {spot_body}");
+    }
+    assert_eq!(
+      full_spot_order
+        .decode(200, spot_order_json, &codec)
+        .unwrap()
+        .order_id(),
+      OrderId::new(888)
+    );
+
+    assert!(QuerySpotOrder::new(sym.clone()).encode(&codec).is_err());
+    let qs_op = QuerySpotOrder::new(sym.clone())
+      .with_order_id(OrderId::new(888))
+      .with_orig_client_order_id(ClientOrderId::from_static("spot-01"));
+    assert!(
+      qs_op
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .contains("origClientOrderId=spot-01")
+    );
+    assert_eq!(
+      qs_op
+        .decode(200, spot_order_json, &codec)
+        .unwrap()
+        .order_id(),
+      OrderId::new(888)
+    );
+
+    assert!(CancelSpotOrder::new(sym.clone()).encode(&codec).is_err());
+    let cs_op = CancelSpotOrder::new(sym.clone())
+      .with_order_id(OrderId::new(888))
+      .with_orig_client_order_id(ClientOrderId::from_static("spot-01"));
+    assert!(
+      cs_op
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .contains("origClientOrderId=spot-01")
+    );
+    assert_eq!(
+      cs_op
+        .decode(200, spot_order_json, &codec)
+        .unwrap()
+        .order_id(),
+      OrderId::new(888)
+    );
+
+    assert_eq!(
+      GetSpotOpenOrders::new().encode(&codec).unwrap().weight(),
+      40
+    );
+    let spot_open = GetSpotOpenOrders::new().with_symbol(sym.clone());
+    assert_eq!(spot_open.encode(&codec).unwrap().weight(), 3);
+    assert!(spot_open.decode(200, b"[]", &codec).unwrap().is_empty());
+
+    assert!(
+      GetSpotAccount
+        .decode(
+          200,
+          br#"{"canTrade":true,"canWithdraw":true,"canDeposit":true,"updateTime":1,"balances":[]}"#,
+          &codec,
+        )
+        .unwrap()
+        .can_trade()
+    );
+
+    let spot_ut = GetSpotUserTrades::new(sym)
+      .with_start_time(ts1)
+      .with_end_time(ts2)
+      .with_from_id(TradeId::new(10))
+      .with_limit(20);
+    assert!(
+      spot_ut
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .contains("fromId=10")
+    );
+    assert!(spot_ut.decode(200, b"[]", &codec).unwrap().is_empty());
+
+    assert_eq!(
+      CreateSpotListenKey
+        .decode(200, br#"{"listenKey":"spot_lk"}"#, &codec)
+        .unwrap()
+        .listen_key()
+        .as_str(),
+      "spot_lk"
+    );
+    assert_eq!(
+      KeepaliveSpotListenKey.encode(&codec).unwrap().method(),
+      HttpMethod::Put
+    );
+    assert_eq!(
+      KeepaliveSpotListenKey.decode(200, b"{}", &codec).unwrap(),
+      Empty
+    );
+    assert_eq!(
+      CloseSpotListenKey.encode(&codec).unwrap().method(),
+      HttpMethod::Delete
+    );
+    assert_eq!(
+      CloseSpotListenKey.decode(200, b"{}", &codec).unwrap(),
+      Empty
+    );
+    assert_eq!(
+      EstimateWithdrawFee::new(ChainId::new(56), Asset::from("USDT"))
+        .decode(200, br#"{"asset":"USDT"}"#, &codec)
+        .unwrap()
+        .asset(),
+      &Asset::from("USDT")
+    );
+
+    // Chain ops.
+    assert_eq!(
+      ModifyAccountPrivacy::new(ModifyAccountPrivacyRequest::new(
+        AccountPrivacyStatus::Public,
+      ))
+      .decode(200, br#"{"status":"PUBLIC"}"#, &codec)
+      .unwrap()
+      .status(),
+      AccountPrivacyStatus::Public
+    );
+
+    assert!(matches!(
+      SubmitChainTransfer::new(
+        ChainTransferRequest::new(user.clone(), Asset::from("USDT"), Decimal::TEN)
+          .with_client_tran_id(ClientTranId::from("")),
+      )
+      .encode(&codec),
+      Err(EncodeError::InvalidClientTranId(_))
+    ));
+    let non_idemp = SubmitChainTransfer::new(ChainTransferRequest::new(
+      user.clone(),
+      Asset::from("USDT"),
+      Decimal::TEN,
+    ));
+    assert!(!non_idemp.encode(&codec).unwrap().idempotent());
+    let idemp = SubmitChainTransfer::new(
+      ChainTransferRequest::new(user.clone(), Asset::from("USDT"), Decimal::TEN)
+        .with_client_tran_id(ClientTranId::try_new_wallet("tx-chain-1").unwrap()),
+    );
+    let idemp_req = idemp.encode(&codec).unwrap();
+    assert!(idemp_req.idempotent());
+    assert!(
+      core::str::from_utf8(idemp_req.body().as_bytes())
+        .unwrap()
+        .contains("clientTranId=tx-chain-1")
+    );
+    assert_eq!(
+      idemp
+        .decode(200, br#"{"tranId":"7","status":"SUCCESS"}"#, &codec)
+        .unwrap()
+        .tran_id(),
+      "7"
+    );
+
+    let item = BatchTransferItem::new(user, Asset::from("USDT"), Decimal::TEN);
+    assert!(matches!(
+      SubmitBatchTransfer::new(BatchTransferRequest::new(
+        ClientTranId::from("short"),
+        ThinVec::from(vec![item.clone()]),
+      ))
+      .encode(&codec),
+      Err(EncodeError::InvalidClientTranId(_))
+    ));
+    let batch_op = SubmitBatchTransfer::new(BatchTransferRequest::new(
+      ClientTranId::try_new_batch("batch_id_0123456789012345").unwrap(),
+      ThinVec::from(vec![item]),
+    ));
+    assert_eq!(
+      batch_op
+        .decode(
+          200,
+          br#"{"clientTranId":"batch_id_0123456789012345","status":"SUCCESS","createTime":1,"items":[]}"#,
+          &codec,
+        )
+        .unwrap()
+        .client_tran_id()
+        .as_str(),
+      "batch_id_0123456789012345"
+    );
+
+    let bhist_op = GetBatchTransferHistory::new()
+      .with_client_tran_id(ClientTranId::try_new_batch("batch_id_0123456789012345").unwrap())
+      .with_start_time(ts1)
+      .with_end_time(ts2)
+      .with_limit(10);
+    let bhist_req = bhist_op.encode(&codec).unwrap();
+    assert!(
+      bhist_req
+        .path_and_query()
+        .contains("clientTranId=batch_id_0123456789012345")
+    );
+    assert!(bhist_req.path_and_query().contains("limit=10"));
+    assert!(bhist_op.decode(200, b"[]", &codec).unwrap().is_empty());
+
+    assert!(GetMyStaking.decode(200, b"[]", &codec).unwrap().is_empty());
+    assert_eq!(
+      GetClaimableRewards.encode(&codec).unwrap().path_and_query(),
+      "/aster-chain/v3/staking/claimableRewards"
+    );
+    assert!(
+      GetClaimableRewards
+        .decode(200, b"[]", &codec)
+        .unwrap()
+        .is_empty()
+    );
+  }
+
+  #[test]
+  fn l2_book_and_ws_session_edge_cases() {
+    use crate::ws::HeartbeatConfig;
+
+    let codec = SerdeJson;
+    let sym = Symbol::from("BTCUSDT");
+    let snapshot: OrderBook = codec
+      .decode_slice(
+        br#"{"lastUpdateId":100,"bids":[["95000.0","1.5"],["94999.0","2.0"]],"asks":[["95001.0","3.0"],["95002.0","4.0"]]}"#,
+      )
+      .unwrap();
+
+    // L2BookState edge cases: symbol(), spot AwaitingSnapshot/IgnoredStale/contiguous, futures first-delta gap, top_bids/top_asks.
+    let mut book = L2BookState::new(sym.clone());
+    assert_eq!(book.symbol(), &sym);
+    let spot_stale: WsDepthUpdate = codec
+      .decode_slice(br#"{"E":1,"s":"BTCUSDT","U":98,"u":100,"b":[],"a":[]}"#)
+      .unwrap();
+    assert_eq!(
+      book.apply_spot_delta(&spot_stale),
+      DepthApplyOutcome::AwaitingSnapshot
+    );
+
+    book.apply_snapshot(&snapshot);
+    assert_eq!(book.top_bids(2).len(), 2);
+    assert_eq!(book.top_asks(2).len(), 2);
+
+    let futures_first_gap: WsDepthUpdate = codec
+      .decode_slice(br#"{"E":2,"s":"BTCUSDT","U":105,"u":108,"pu":104,"b":[],"a":[]}"#)
+      .unwrap();
+    assert_eq!(
+      book.apply_futures_delta(&futures_first_gap),
+      DepthApplyOutcome::SequenceGap {
+        expected_prev_u: UpdateId::new(100),
+        received_pu: Some(UpdateId::new(104)),
+      }
+    );
+    assert!(!book.is_synced());
+
+    book.apply_snapshot(&snapshot);
+    assert_eq!(
+      book.apply_spot_delta(&spot_stale),
+      DepthApplyOutcome::IgnoredStale
+    );
+    let spot_d1: WsDepthUpdate = codec
+      .decode_slice(br#"{"E":3,"s":"BTCUSDT","U":101,"u":103,"b":[],"a":[]}"#)
+      .unwrap();
+    assert_eq!(book.apply_spot_delta(&spot_d1), DepthApplyOutcome::Applied);
+    let spot_d2: WsDepthUpdate = codec
+      .decode_slice(br#"{"E":4,"s":"BTCUSDT","U":104,"u":105,"b":[],"a":[]}"#)
+      .unwrap();
+    assert_eq!(book.apply_spot_delta(&spot_d2), DepthApplyOutcome::Applied);
+
+    // WsSession edge cases: default config, disconnected tick, set_has_listen_key, connected subscribe/unsubscribe,
+    // stale subscribe ACK after unsubscribe, server error ACK, whitespace/UserEvent/CombinedMarketEvents/decode errors,
+    // and heartbeat pong-timeout reconnect.
+    let def_cfg = WsSessionConfig::default();
+    assert!(!def_cfg.combined());
+
+    let hb_cfg = WsSessionConfig::new()
+      .with_heartbeat(
+        HeartbeatConfig::new()
+          .with_ping_interval_ms(1_000)
+          .with_pong_timeout_ms(500),
+      )
+      .with_max_connection_lifetime_ms(0)
+      .with_listen_key_keepalive_ms(0);
+    let mut session = WsSession::new(hb_cfg);
+    session.tick(500);
+    assert_eq!(session.poll_outbound(), None);
+    session.set_has_listen_key(true, 100);
+    session.set_has_listen_key(false, 200);
+
+    session.on_connected(0, &codec).unwrap();
+    assert_eq!(session.poll_event(), Some(WsEvent::Connected));
+
+    let s1 = WsStreamName::agg_trade(&sym);
+    let s2 = WsStreamName::book_ticker(&sym);
+    let id1 = session.subscribe([s1.clone()], &codec).unwrap().unwrap();
+    assert_eq!(id1, 1);
+    assert!(matches!(
+      session.poll_outbound(),
+      Some(WsOutbound::SendText(_))
+    ));
+    // Duplicate subscribe returns None.
+    assert_eq!(session.subscribe([s1.clone()], &codec).unwrap(), None);
+
+    // Unsubscribe s1 before its SUBSCRIBE ACK arrives -> ACK skips mark_confirmed.
+    let id2 = session.unsubscribe([s1], &codec).unwrap().unwrap();
+    assert_eq!(id2, 2);
+    assert!(matches!(
+      session.poll_outbound(),
+      Some(WsOutbound::SendText(_))
+    ));
+    session
+      .on_text(r#"{"result":null,"id":1}"#, 10, &codec)
+      .unwrap();
+    assert!(matches!(session.poll_event(), Some(WsEvent::ControlAck(_))));
+    assert!(session.confirmed_subscriptions().is_empty());
+    session
+      .on_text(r#"{"result":null,"id":2}"#, 20, &codec)
+      .unwrap();
+    assert!(matches!(session.poll_event(), Some(WsEvent::ControlAck(_))));
+
+    // Server error response removes pending subscribe and emits ServerError.
+    let id3 = session.subscribe([s2], &codec).unwrap().unwrap();
+    assert_eq!(id3, 3);
+    assert!(matches!(
+      session.poll_outbound(),
+      Some(WsOutbound::SendText(_))
+    ));
+    session
+      .on_text(
+        r#"{"id":3,"error":{"code":-1000,"msg":"rejected"}}"#,
+        30,
+        &codec,
+      )
+      .unwrap();
+    assert!(matches!(
+      session.poll_event(),
+      Some(WsEvent::ServerError { id: Some(3), .. })
+    ));
+
+    // Whitespace frame is ignored.
+    session.on_text("   \r\n  ", 40, &codec).unwrap();
+    assert_eq!(session.poll_event(), None);
+
+    // Regular WsUserEvent (non-ListenKeyExpired).
+    session
+      .on_text(
+        r#"{"e":"ACCOUNT_CONFIG_UPDATE","E":50,"T":50,"ac":{"s":"BTCUSDT","l":20}}"#,
+        50,
+        &codec,
+      )
+      .unwrap();
+    assert!(matches!(session.poll_event(), Some(WsEvent::UserEvent(_))));
+
+    // CombinedMarketEvents (!arr envelope).
+    session
+      .on_text(
+        r#"{"stream":"!markPrice@arr@1s","data":[{"e":"markPriceUpdate","E":60,"s":"BTCUSDT","p":"95000","i":"95000","P":"95000","r":"0.0001","T":70}]}"#,
+        60,
+        &codec,
+      )
+      .unwrap();
+    assert!(matches!(
+      session.poll_event(),
+      Some(WsEvent::CombinedMarketEvents { .. })
+    ));
+
+    // Unrecognized JSON object & invalid JSON errors.
+    assert!(session.on_text(r#"{"id":99}"#, 70, &codec).is_err());
+    assert!(session.on_text("not-json", 80, &codec).is_err());
+
+    // Heartbeat SendPing followed by pong-timeout Reconnect.
+    session.tick(1_080);
+    assert_eq!(session.poll_outbound(), Some(WsOutbound::SendPing));
+    session.tick(1_600);
+    assert_eq!(session.poll_outbound(), Some(WsOutbound::Reconnect));
   }
 }
