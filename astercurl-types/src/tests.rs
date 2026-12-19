@@ -323,6 +323,10 @@ fn core_id_and_error_conversions() {
   );
 }
 
+fn assert_str_eq(left: &str, right: &str) {
+  assert_eq!(left, right);
+}
+
 #[test]
 fn closed_enums_all_variants_and_traits() {
   fn check_closed_enum<E>(cases: &[(&'static str, E)], invalid: &'static str)
@@ -347,7 +351,7 @@ fn closed_enums_all_variants_and_traits() {
         E::try_from(Utf8Bytes::copy_from_str(wire)).ok(),
         Some(expected)
       );
-      assert_eq!(AsRef::<str>::as_ref(&expected), wire);
+      assert_str_eq(expected.as_ref(), wire);
       assert_eq!(expected.to_string(), wire);
       assert!(<E as PartialEq<str>>::eq(&expected, wire));
       assert!(<E as PartialEq<&'static str>>::eq(&expected, &wire));
@@ -922,7 +926,7 @@ mod alloc_tests {
         assert_eq!(&E::from(Utf8Bytes::copy_from_str(wire)), expected);
         assert_eq!(&E::from(std::string::String::from(wire)), expected);
         assert_eq!(&E::from_str(wire).unwrap(), expected);
-        assert_eq!(AsRef::<str>::as_ref(expected), wire);
+        assert_str_eq(expected.as_ref(), wire);
         assert_eq!(expected.to_string(), wire);
         assert!(<E as PartialEq<str>>::eq(expected, wire));
         assert!(<E as PartialEq<&'static str>>::eq(expected, &wire));
@@ -934,7 +938,7 @@ mod alloc_tests {
       let u_owned = E::from(std::string::String::from(unknown));
       assert_eq!(u_str, u_utf8);
       assert_eq!(u_utf8, u_owned);
-      assert_eq!(AsRef::<str>::as_ref(&u_str), unknown);
+      assert_str_eq(u_str.as_ref(), unknown);
       assert_eq!(u_str.to_string(), unknown);
     }
 
