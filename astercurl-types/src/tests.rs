@@ -348,7 +348,7 @@ fn closed_enums_all_variants_and_traits() {
       assert_eq!(E::from_str(wire).ok(), Some(expected));
       assert_eq!(E::try_from(wire).ok(), Some(expected));
       assert_eq!(
-        E::try_from(Utf8Bytes::copy_from_str(wire)).ok(),
+        E::try_from(Utf8Bytes::from_static(wire)).ok(),
         Some(expected)
       );
       assert_str_eq(expected.as_ref(), wire);
@@ -360,7 +360,7 @@ fn closed_enums_all_variants_and_traits() {
     }
     assert!(E::from_str(invalid).is_err());
     assert!(E::try_from(invalid).is_err());
-    assert!(E::try_from(Utf8Bytes::copy_from_str(invalid)).is_err());
+    assert!(E::try_from(Utf8Bytes::from_static(invalid)).is_err());
   }
 
   check_closed_enum(
