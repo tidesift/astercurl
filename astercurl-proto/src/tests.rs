@@ -1452,22 +1452,23 @@ mod serde_tests {
       &sym
     );
 
-    let rem_op = GetRemainingNotional::new(sym.clone());
-    assert_eq!(
-      rem_op.encode(&codec).unwrap().path_and_query(),
-      "/fapi/v3/remainingOpenableNotionalValue?symbol=BTCUSDT"
+    assert!(
+      GetRemainingNotional::new(sym.clone(), 0)
+        .encode(&codec)
+        .is_err()
     );
+    let rem_op = GetRemainingNotional::new(sym.clone(), 20);
+    let rem_req = rem_op.encode(&codec).unwrap();
     assert_eq!(
-      rem_op
-        .decode(
-          200,
-          br#"{"symbol":"BTCUSDT","remainingOpenableNotionalValue":"10"}"#,
-          &codec,
-        )
-        .unwrap()
-        .symbol(),
-      &sym
+      rem_req.path_and_query(),
+      "/fapi/v3/remainingOpenableNotionalValue?symbol=BTCUSDT&leverage=20"
     );
+    assert_eq!(rem_req.weight(), 50);
+    let rem_resp = rem_op
+      .decode(200, br#"{"remainingOpenableNotionalValue":"10"}"#, &codec)
+      .unwrap();
+    assert_eq!(rem_resp.symbol(), None);
+    assert_eq!(rem_resp.remaining_openable_notional_value(), Decimal::TEN);
 
     assert_eq!(
       GetAllAssetLogos.encode(&codec).unwrap().path_and_query(),
@@ -2321,12 +2322,21 @@ mod serde_tests {
       CloseSpotListenKey.decode(200, b"{}", &codec).unwrap(),
       Empty
     );
+    let fee_resp = EstimateWithdrawFee::new(ChainId::new(56), Asset::from("USDT"))
+      .decode(
+        200,
+        br#"{"gasLimit":200000,"tokenPrice":0.999415,"gasCost":0.11,"gasUsdValue":0.1}"#,
+        &codec,
+      )
+      .unwrap();
+    assert_eq!(fee_resp.asset(), None);
+    assert_eq!(fee_resp.gas_limit(), Some(200_000));
     assert_eq!(
       EstimateWithdrawFee::new(ChainId::new(56), Asset::from("USDT"))
         .decode(200, br#"{"asset":"USDT"}"#, &codec)
         .unwrap()
         .asset(),
-      &Asset::from("USDT")
+      Some(&Asset::from("USDT"))
     );
 
     // Chain ops.
@@ -2478,6 +2488,40 @@ mod serde_tests {
       .decode_slice(br#"{"E":4,"s":"BTCUSDT","U":104,"u":105,"b":[],"a":[]}"#)
       .unwrap();
     assert_eq!(book.apply_spot_delta(&spot_d2), DepthApplyOutcome::Applied);
+
+    // Live AsterDEX Spot depth streams emit `pu` and advance update IDs globally across symbols.
+    book.apply_snapshot(&snapshot);
+    let spot_pu_bridge: WsDepthUpdate = codec
+      .decode_slice(br#"{"E":5,"T":5,"s":"BTCUSDT","U":120,"u":120,"pu":100,"b":[],"a":[]}"#)
+      .unwrap();
+    assert_eq!(
+      book.apply_spot_delta(&spot_pu_bridge),
+      DepthApplyOutcome::Applied
+    );
+    let spot_pu_next: WsDepthUpdate = codec
+      .decode_slice(br#"{"E":6,"T":6,"s":"BTCUSDT","U":145,"u":146,"pu":120,"b":[],"a":[]}"#)
+      .unwrap();
+    assert_eq!(
+      book.apply_spot_delta(&spot_pu_next),
+      DepthApplyOutcome::Applied
+    );
+    let spot_pu_gap: WsDepthUpdate = codec
+      .decode_slice(br#"{"E":7,"T":7,"s":"BTCUSDT","U":160,"u":161,"pu":140,"b":[],"a":[]}"#)
+      .unwrap();
+    assert_eq!(
+      book.apply_spot_delta(&spot_pu_gap),
+      DepthApplyOutcome::SequenceGap {
+        expected_prev_u: UpdateId::new(146),
+        received_pu: Some(UpdateId::new(140)),
+      }
+    );
+
+    // Futures first delta also bridges cleanly when `pu == lastUpdateId` and `U > lastUpdateId + 1`.
+    book.apply_snapshot(&snapshot);
+    assert_eq!(
+      book.apply_futures_delta(&spot_pu_bridge),
+      DepthApplyOutcome::Applied
+    );
 
     // WsSession edge cases: default config, disconnected tick, set_has_listen_key, connected subscribe/unsubscribe,
     // stale subscribe ACK after unsubscribe, server error ACK, whitespace/UserEvent/CombinedMarketEvents/decode errors,

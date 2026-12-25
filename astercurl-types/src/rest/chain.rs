@@ -224,8 +224,48 @@ pub struct WithdrawFeeEstimate {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   chain_id: Option<ChainId>,
-  /// Asset ticker being withdrawn.
-  asset: Asset,
+  /// Optional asset ticker being withdrawn (omitted by live AsterDEX responses).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  asset: Option<Asset>,
+  /// Optional destination transaction gas limit (`gasLimit`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  gas_limit: Option<u64>,
+  /// Optional destination gas price in wei (`gasPrice`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(
+      default,
+      skip_serializing_if = "Option::is_none",
+      with = "crate::utils::serde::opt_decimal_str_or_num"
+    )
+  )]
+  gas_price: Option<Decimal>,
+  /// Optional USD price of the destination chain's native gas asset (`nativePrice`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(
+      default,
+      skip_serializing_if = "Option::is_none",
+      with = "crate::utils::serde::opt_decimal_str_or_num"
+    )
+  )]
+  native_price: Option<Decimal>,
+  /// Optional USD price of the withdrawn token (`tokenPrice`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(
+      default,
+      skip_serializing_if = "Option::is_none",
+      with = "crate::utils::serde::opt_decimal_str_or_num"
+    )
+  )]
+  token_price: Option<Decimal>,
   /// Estimated destination gas cost in native gas token or asset units.
   #[cfg_attr(
     feature = "serde",
