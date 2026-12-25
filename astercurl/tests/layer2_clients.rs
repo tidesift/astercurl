@@ -12,16 +12,21 @@ use std::{collections::VecDeque, sync::Mutex};
 #[cfg(any(feature = "ureq", feature = "reqwest"))]
 use astercurl::transport::HttpClientOptions;
 use astercurl::{
+  FailedResponse, HttpClientError,
   http::{AsyncHttpClient, SyncHttpClient, build_raw_request, parse_response_headers},
   proto::{
-    AgentCredentials, AgentSigner, AuthRequirement, EncodedBody, EncodedRequest, EndpointHost,
-    EndpointOptions, Endpoints, HttpMethod, Network, SerdeJson, SignatureHex, SigningError,
-    V3SignPayload, WsEvent, WsSessionConfig,
+    AgentCredentials, AgentSigner, AuthRequirement, DecodeError, EncodedBody, EncodedRequest,
+    EndpointHost, EndpointOptions, Endpoints, HttpMethod, Network, SerdeJson, SignatureHex,
+    SigningError, V3SignPayload, WsEvent, WsSessionConfig,
     http::{
       builder::ApproveAgent,
       chain::GetAccountPrivacy,
       futures::{CreateListenKey, GetServerTime, Ping, PlaceOrder},
       spot::GetSpotDepth,
+    },
+    network::{
+      RETRY_AFTER_HEADER, X_MBX_ORDER_COUNT_1M_HEADER, X_MBX_ORDER_COUNT_10S_HEADER,
+      X_MBX_USED_WEIGHT_1M_HEADER,
     },
     ws::HeartbeatConfig,
   },
@@ -29,7 +34,10 @@ use astercurl::{
     AsyncHttpTransport, AsyncWsConnector, AsyncWsTransport, BoxHttpFuture, BoxWsFuture,
     RawHttpRequest, RawHttpResponse, ResolvedWsConnectOptions, SyncHttpTransport, SyncWsConnector,
     SyncWsTransport, WsConnectOptions, WsFrame,
-    http_types::{HeaderMap, StatusCode, Version, header::CONTENT_TYPE},
+    http_types::{
+      HeaderMap, HeaderName, HeaderValue, StatusCode, Version,
+      header::{CONTENT_TYPE, SET_COOKIE},
+    },
   },
   types::{
     AccountPrivacyStatus, AsterChainNetwork, ChainId, ClientOrderId, Empty, ErrorCode, EvmAddress,
@@ -141,6 +149,27 @@ fn raw_response(status: u16, body: &[u8]) -> RawHttpResponse {
     StatusCode::from_u16(status).unwrap(),
     Version::HTTP_11,
     HeaderMap::new(),
+    body.to_vec(),
+  )
+}
+
+fn raw_response_with_headers(
+  status: u16,
+  version: Version,
+  headers: &[(&'static str, &'static str)],
+  body: &[u8],
+) -> RawHttpResponse {
+  let mut map = HeaderMap::new();
+  for &(name, value) in headers {
+    map.insert(
+      HeaderName::from_static(name),
+      HeaderValue::from_static(value),
+    );
+  }
+  RawHttpResponse::new(
+    StatusCode::from_u16(status).unwrap(),
+    version,
+    map,
     body.to_vec(),
   )
 }
@@ -290,7 +319,10 @@ fn http_clients_sync_async_all_hosts_signing_codecs_and_errors() {
   );
 
   let empty_resp = raw_response(200, b"{}");
-  assert_eq!(parse_response_headers(&empty_resp).used_weight_1m(), None);
+  assert_eq!(
+    parse_response_headers(empty_resp.headers()).used_weight_1m(),
+    None
+  );
 
   let bad_opts = EndpointOptions::official(Network::Mainnet).with_futures_rest_url("ftp://bad");
   assert!(SyncHttpClient::from_endpoint_options(&bad_opts, MockHttp::new(vec![])).is_err());
@@ -372,18 +404,21 @@ fn http_clients_sync_async_all_hosts_signing_codecs_and_errors() {
       &GetSpotDepth::new(Symbol::from("ASTERUSDT")).with_limit(50),
       &SerdeJson,
     )
-    .unwrap();
+    .unwrap()
+    .into_body();
   assert_eq!(spot_depth.bids().len(), 1);
   assert_eq!(
     sync_client
       .execute(&ApproveAgent::new(approve_req.clone()))
-      .unwrap(),
+      .unwrap()
+      .into_body(),
     Empty
   );
   assert_eq!(
     sync_client
       .execute_signed(&Ping, &creds, NonceUs::new(3), None, &signer)
-      .unwrap(),
+      .unwrap()
+      .into_body(),
     Empty
   );
 
@@ -397,17 +432,24 @@ fn http_clients_sync_async_all_hosts_signing_codecs_and_errors() {
       &signer,
       &SerdeJson,
     )
-    .unwrap();
+    .unwrap()
+    .into_body();
   assert_eq!(priv_resp.status(), AccountPrivacyStatus::Public);
 
   // Structured API error + unstructured HTTP status error.
   let api_err = sync_client.execute(&GetServerTime).unwrap_err();
   assert!(api_err.is_decode());
   match api_err {
-    astercurl::HttpClientError::Decode(astercurl::proto::DecodeError::Api(resp)) => {
-      assert_eq!(resp.code(), ErrorCode::TOO_MANY_REQUESTS);
+    HttpClientError::Decode(failed) => {
+      assert_eq!(failed.response().status_code(), 429);
+      match failed.error() {
+        DecodeError::Api(resp) => {
+          assert_eq!(resp.code(), ErrorCode::TOO_MANY_REQUESTS);
+        }
+        other => panic!("expected structured API error, got {other:?}"),
+      }
     }
-    other => panic!("expected structured API error, got {other:?}"),
+    other => panic!("expected Decode error, got {other:?}"),
   }
   assert!(sync_client.execute(&GetServerTime).unwrap_err().is_decode());
 
@@ -455,14 +497,19 @@ fn http_clients_sync_async_all_hosts_signing_codecs_and_errors() {
   let a_depth = block_on(
     async_client.execute_with_codec(&GetSpotDepth::new(Symbol::from("ASTERUSDT")), &SerdeJson),
   )
-  .unwrap();
+  .unwrap()
+  .into_body();
   assert_eq!(a_depth.asks().len(), 1);
   assert_eq!(
-    block_on(async_client.execute(&ApproveAgent::new(approve_req))).unwrap(),
+    block_on(async_client.execute(&ApproveAgent::new(approve_req)))
+      .unwrap()
+      .into_body(),
     Empty
   );
   assert_eq!(
-    block_on(async_client.execute_signed(&Ping, &creds, NonceUs::new(11), None, &signer)).unwrap(),
+    block_on(async_client.execute_signed(&Ping, &creds, NonceUs::new(11), None, &signer))
+      .unwrap()
+      .into_body(),
     Empty
   );
   let a_priv = block_on(async_client.execute_signed_with_codec(
@@ -473,7 +520,8 @@ fn http_clients_sync_async_all_hosts_signing_codecs_and_errors() {
     &signer,
     &SerdeJson,
   ))
-  .unwrap();
+  .unwrap()
+  .into_body();
   assert_eq!(a_priv.status(), AccountPrivacyStatus::Private);
 
   assert!(
@@ -507,6 +555,353 @@ fn http_clients_sync_async_all_hosts_signing_codecs_and_errors() {
     let r_err =
       astercurl::ReqwestHttpClient::from_options(&bad_opts, &HttpClientOptions::new()).unwrap_err();
     assert!(r_err.is_endpoint_config());
+  }
+}
+
+const RATE_LIMIT_BODY: &[u8] =
+  br#"{"code":-1003,"msg":"Too many requests; current limit is 2400 requests per minute."}"#;
+const HTML_202_BODY: &[u8] = b"<!doctype html><html><body>WAF Challenge</body></html>";
+const HTML_200_BODY: &[u8] = b"<!doctype html><html><body>Maintenance</body></html>";
+const HTML_403_BODY: &[u8] =
+  b"<html><head><title>403 Forbidden</title></head><body>Access denied</body></html>";
+
+fn response_preservation_fixture() -> Vec<Result<RawHttpResponse, MockErr>> {
+  vec![
+    // 1. 429 with Retry-After + Aster rate-limit headers + structured exchange error body.
+    Ok(raw_response_with_headers(
+      429,
+      Version::HTTP_11,
+      &[
+        (RETRY_AFTER_HEADER, "12"),
+        (X_MBX_USED_WEIGHT_1M_HEADER, "2400"),
+        (X_MBX_ORDER_COUNT_10S_HEADER, "50"),
+        (X_MBX_ORDER_COUNT_1M_HEADER, "300"),
+      ],
+      RATE_LIMIT_BODY,
+    )),
+    // 2. 202 with an HTML page (e.g. WAF challenge).
+    Ok(raw_response_with_headers(
+      202,
+      Version::HTTP_11,
+      &[
+        (CONTENT_TYPE.as_str(), "text/html; charset=utf-8"),
+        ("x-waf-action", "challenge"),
+      ],
+      HTML_202_BODY,
+    )),
+    // 3. 200 with an HTML page (e.g. upstream maintenance page).
+    Ok(raw_response_with_headers(
+      200,
+      Version::HTTP_11,
+      &[
+        (CONTENT_TYPE.as_str(), "text/html; charset=utf-8"),
+        ("x-edge-proxy", "maintenance-gw"),
+      ],
+      HTML_200_BODY,
+    )),
+    // 4. 403 with HTML and Set-Cookie (verifies status/headers/body retention & Debug redaction).
+    Ok(raw_response_with_headers(
+      403,
+      Version::HTTP_11,
+      &[
+        (CONTENT_TYPE.as_str(), "text/html; charset=utf-8"),
+        ("cf-ray", "8abc123456-SJC"),
+        (SET_COOKIE.as_str(), "session=super-secret-cookie"),
+      ],
+      HTML_403_BODY,
+    )),
+    // 5. 200 success with Aster X-MBX-* response headers.
+    Ok(raw_response_with_headers(
+      200,
+      Version::HTTP_2,
+      &[
+        (X_MBX_USED_WEIGHT_1M_HEADER, "128"),
+        (X_MBX_ORDER_COUNT_10S_HEADER, "4"),
+        (X_MBX_ORDER_COUNT_1M_HEADER, "19"),
+      ],
+      br#"{"serverTime":1797007823043}"#,
+    )),
+    // 6. Signed 200 success with Aster weight header.
+    Ok(raw_response_with_headers(
+      200,
+      Version::HTTP_11,
+      &[(X_MBX_USED_WEIGHT_1M_HEADER, "130")],
+      br#"{"listenKey":"lk_ok"}"#,
+    )),
+    // 7. Signed 429 failure with Retry-After + Aster error body.
+    Ok(raw_response_with_headers(
+      429,
+      Version::HTTP_11,
+      &[
+        (RETRY_AFTER_HEADER, "5"),
+        (X_MBX_USED_WEIGHT_1M_HEADER, "2400"),
+      ],
+      br#"{"code":-1003,"msg":"Too many requests"}"#,
+    )),
+  ]
+}
+
+fn assert_rate_limit_429(err: HttpClientError<MockErr>) {
+  assert!(err.is_decode());
+  assert!(err.to_string().contains("(HTTP 429)"));
+  let src = std::error::Error::source(&err).expect("Decode error exposes FailedResponse source");
+  assert!(src.source().is_some());
+
+  let failed: FailedResponse<DecodeError> = match err {
+    HttpClientError::Decode(failed) => failed,
+    other => panic!("expected Decode error, got {other:?}"),
+  };
+  assert_eq!(failed.response().status(), StatusCode::TOO_MANY_REQUESTS);
+  assert_eq!(failed.response().status_code(), 429);
+  assert_eq!(
+    failed.response().retry_after(),
+    Some(Duration::from_secs(12))
+  );
+  assert_eq!(failed.response().body(), RATE_LIMIT_BODY);
+
+  let parsed = parse_response_headers(failed.response().headers());
+  assert_eq!(parsed.used_weight_1m(), Some(2400));
+  assert_eq!(parsed.order_count_10s(), Some(50));
+  assert_eq!(parsed.order_count_1m(), Some(300));
+  assert_eq!(parsed.retry_after(), Some(Duration::from_secs(12)));
+
+  match failed.error() {
+    DecodeError::Api(api) => {
+      assert_eq!(api.status(), 429);
+      assert_eq!(api.code(), ErrorCode::TOO_MANY_REQUESTS);
+      assert!(api.is_rate_limit());
+      assert!(api.message().contains("Too many requests"));
+    }
+    other => panic!("expected DecodeError::Api, got {other:?}"),
+  }
+}
+
+fn assert_html_202(err: HttpClientError<MockErr>) {
+  let failed = match err {
+    HttpClientError::Decode(failed) => failed,
+    other => panic!("expected Decode error for 202 HTML, got {other:?}"),
+  };
+  assert!(failed.error().is_json());
+  assert_eq!(failed.response().status(), StatusCode::ACCEPTED);
+  assert_eq!(failed.response().status_code(), 202);
+  assert_eq!(
+    failed
+      .response()
+      .headers()
+      .get(CONTENT_TYPE)
+      .and_then(|v| v.to_str().ok()),
+    Some("text/html; charset=utf-8")
+  );
+  assert_eq!(
+    failed
+      .response()
+      .header_str(&HeaderName::from_static("x-waf-action")),
+    Some("challenge")
+  );
+  assert_eq!(failed.response().body(), HTML_202_BODY);
+}
+
+fn assert_html_200(err: HttpClientError<MockErr>) {
+  let failed = match err {
+    HttpClientError::Decode(failed) => failed,
+    other => panic!("expected Decode error for 200 HTML, got {other:?}"),
+  };
+  assert!(failed.error().is_json());
+  assert_eq!(failed.response().status(), StatusCode::OK);
+  assert_eq!(failed.response().status_code(), 200);
+  assert_eq!(
+    failed
+      .response()
+      .headers()
+      .get(CONTENT_TYPE)
+      .and_then(|v| v.to_str().ok()),
+    Some("text/html; charset=utf-8")
+  );
+  assert_eq!(
+    failed
+      .response()
+      .header_str(&HeaderName::from_static("x-edge-proxy")),
+    Some("maintenance-gw")
+  );
+  assert_eq!(failed.response().body(), HTML_200_BODY);
+}
+
+fn assert_html_403(err: HttpClientError<MockErr>) {
+  let err_dbg = format!("{err:?}");
+  assert!(!err_dbg.contains("super-secret-cookie"));
+
+  let failed = match err {
+    HttpClientError::Decode(failed) => failed,
+    other => panic!("expected Decode error for 403 HTML, got {other:?}"),
+  };
+  let raw_dbg = format!("{:?}", failed.response());
+  assert!(!raw_dbg.contains("super-secret-cookie"));
+  assert!(!raw_dbg.contains("Access denied"));
+
+  assert!(failed.error().is_http_status());
+  assert_eq!(failed.response().status(), StatusCode::FORBIDDEN);
+  assert_eq!(failed.response().status_code(), 403);
+  assert_eq!(
+    failed
+      .response()
+      .headers()
+      .get(CONTENT_TYPE)
+      .and_then(|v| v.to_str().ok()),
+    Some("text/html; charset=utf-8")
+  );
+  assert_eq!(
+    failed
+      .response()
+      .header_str(&HeaderName::from_static("cf-ray")),
+    Some("8abc123456-SJC")
+  );
+  assert_eq!(failed.response().body(), HTML_403_BODY);
+
+  let (decode_err, raw) = failed.into_parts();
+  assert!(decode_err.is_http_status());
+  assert_eq!(raw.status_code(), 403);
+  assert_eq!(raw.body(), HTML_403_BODY);
+}
+
+#[test]
+fn sync_http_client_preserves_full_response_on_success_and_failure() {
+  let creds = AgentCredentials::try_new(
+    "0x1111111111111111111111111111111111111111",
+    "0x2222222222222222222222222222222222222222",
+  )
+  .unwrap();
+  let signer = FixedSigner::sample();
+  let client = SyncHttpClient::official(
+    Network::Mainnet,
+    MockHttp::new(response_preservation_fixture()),
+  );
+
+  assert_rate_limit_429(client.execute(&GetServerTime).unwrap_err());
+  assert_html_202(client.execute(&GetServerTime).unwrap_err());
+  assert_html_200(client.execute(&GetServerTime).unwrap_err());
+  assert_html_403(client.execute(&GetServerTime).unwrap_err());
+
+  let ok_resp = client.execute(&GetServerTime).unwrap();
+  assert_eq!(ok_resp.status(), StatusCode::OK);
+  assert_eq!(ok_resp.version(), Version::HTTP_2);
+  assert_eq!(
+    ok_resp
+      .headers()
+      .get(X_MBX_USED_WEIGHT_1M_HEADER)
+      .and_then(|v| v.to_str().ok()),
+    Some("128")
+  );
+  let parsed = parse_response_headers(ok_resp.headers());
+  assert_eq!(parsed.used_weight_1m(), Some(128));
+  assert_eq!(parsed.order_count_10s(), Some(4));
+  assert_eq!(parsed.order_count_1m(), Some(19));
+  assert_eq!(parsed.retry_after(), None);
+  assert_eq!(
+    ok_resp.into_body().server_time(),
+    TimestampMs::new(1_797_007_823_043)
+  );
+
+  let signed_ok = client
+    .execute_signed(&CreateListenKey, &creds, NonceUs::new(100), None, &signer)
+    .unwrap();
+  assert_eq!(signed_ok.status(), StatusCode::OK);
+  assert_eq!(
+    parse_response_headers(signed_ok.headers()).used_weight_1m(),
+    Some(130)
+  );
+  assert_eq!(signed_ok.into_body().listen_key().as_str(), "lk_ok");
+
+  let signed_429 = client
+    .execute_signed(&CreateListenKey, &creds, NonceUs::new(101), None, &signer)
+    .unwrap_err();
+  match signed_429 {
+    HttpClientError::Decode(failed) => {
+      assert_eq!(failed.response().status_code(), 429);
+      assert_eq!(
+        failed.response().retry_after(),
+        Some(Duration::from_secs(5))
+      );
+      assert_eq!(
+        parse_response_headers(failed.response().headers()).used_weight_1m(),
+        Some(2400)
+      );
+      match failed.error() {
+        DecodeError::Api(api) => assert_eq!(api.code(), ErrorCode::TOO_MANY_REQUESTS),
+        other => panic!("expected DecodeError::Api, got {other:?}"),
+      }
+    }
+    other => panic!("expected Decode error, got {other:?}"),
+  }
+}
+
+#[test]
+fn async_http_client_preserves_full_response_on_success_and_failure() {
+  let creds = AgentCredentials::try_new(
+    "0x1111111111111111111111111111111111111111",
+    "0x2222222222222222222222222222222222222222",
+  )
+  .unwrap();
+  let signer = FixedSigner::sample();
+  let client = AsyncHttpClient::official(
+    Network::Mainnet,
+    MockHttp::new(response_preservation_fixture()),
+  );
+
+  assert_rate_limit_429(block_on(client.execute(&GetServerTime)).unwrap_err());
+  assert_html_202(block_on(client.execute(&GetServerTime)).unwrap_err());
+  assert_html_200(block_on(client.execute(&GetServerTime)).unwrap_err());
+  assert_html_403(block_on(client.execute(&GetServerTime)).unwrap_err());
+
+  let ok_resp = block_on(client.execute(&GetServerTime)).unwrap();
+  assert_eq!(ok_resp.status(), StatusCode::OK);
+  assert_eq!(ok_resp.version(), Version::HTTP_2);
+  assert_eq!(
+    ok_resp
+      .headers()
+      .get(X_MBX_USED_WEIGHT_1M_HEADER)
+      .and_then(|v| v.to_str().ok()),
+    Some("128")
+  );
+  let parsed = parse_response_headers(ok_resp.headers());
+  assert_eq!(parsed.used_weight_1m(), Some(128));
+  assert_eq!(parsed.order_count_10s(), Some(4));
+  assert_eq!(parsed.order_count_1m(), Some(19));
+  assert_eq!(parsed.retry_after(), None);
+  assert_eq!(
+    ok_resp.into_body().server_time(),
+    TimestampMs::new(1_797_007_823_043)
+  );
+
+  let signed_ok =
+    block_on(client.execute_signed(&CreateListenKey, &creds, NonceUs::new(200), None, &signer))
+      .unwrap();
+  assert_eq!(signed_ok.status(), StatusCode::OK);
+  assert_eq!(
+    parse_response_headers(signed_ok.headers()).used_weight_1m(),
+    Some(130)
+  );
+  assert_eq!(signed_ok.into_body().listen_key().as_str(), "lk_ok");
+
+  let signed_429 =
+    block_on(client.execute_signed(&CreateListenKey, &creds, NonceUs::new(201), None, &signer))
+      .unwrap_err();
+  match signed_429 {
+    HttpClientError::Decode(failed) => {
+      assert_eq!(failed.response().status_code(), 429);
+      assert_eq!(
+        failed.response().retry_after(),
+        Some(Duration::from_secs(5))
+      );
+      assert_eq!(
+        parse_response_headers(failed.response().headers()).used_weight_1m(),
+        Some(2400)
+      );
+      match failed.error() {
+        DecodeError::Api(api) => assert_eq!(api.code(), ErrorCode::TOO_MANY_REQUESTS),
+        other => panic!("expected DecodeError::Api, got {other:?}"),
+      }
+    }
+    other => panic!("expected Decode error, got {other:?}"),
   }
 }
 

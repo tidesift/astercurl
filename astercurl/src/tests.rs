@@ -135,11 +135,25 @@ mod http_core_tests {
       HeaderValue::from_static("7"),
     );
     let resp = RawHttpResponse::new(StatusCode::OK, Version::HTTP_11, hdrs, b"{}".to_vec());
-    let parsed = parse_response_headers(&resp);
+    let parsed = parse_response_headers(resp.headers());
     assert_eq!(parsed.used_weight_1m(), Some(42));
     assert_eq!(parsed.order_count_10s(), Some(3));
     assert_eq!(parsed.order_count_1m(), Some(12));
     assert_eq!(parsed.retry_after(), Some(Duration::from_secs(7)));
+
+    let failed: crate::FailedResponse<astercurl_proto::DecodeError> = resp
+      .clone()
+      .decode_with(|_| {
+        Err::<(), _>(astercurl_proto::DecodeError::InvalidUtf8(
+          Utf8Bytes::from_static("bad utf8"),
+        ))
+      })
+      .unwrap_err();
+    let failed_http: crate::http::FailedResponse<astercurl_proto::DecodeError> = failed;
+    let failed_transport: crate::transport::FailedResponse<astercurl_proto::DecodeError> =
+      failed_http;
+    let decode_err: crate::HttpClientError<MockErr> = failed_transport.into();
+    assert!(decode_err.is_decode());
 
     let sync_client =
       SyncHttpClient::official(Network::Mainnet, MockHttp::new(vec![Ok(resp.clone())]));
@@ -356,9 +370,9 @@ mod transport_tests {
       Err(MockErr("connection reset")),
     ]);
     let client = SyncHttpClient::official(Network::Mainnet, sync_mock);
-    let st = client.execute(&GetServerTime).unwrap();
+    let st = client.execute(&GetServerTime).unwrap().into_body();
     assert_eq!(st.server_time(), TimestampMs::new(1_797_007_823_043));
-    assert_eq!(client.execute(&SpotPing).unwrap(), Empty);
+    assert_eq!(client.execute(&SpotPing).unwrap().into_body(), Empty);
 
     // Unsigned execute rejects AgentSigned endpoints before network I/O.
     let missing = client.execute(&CreateListenKey).unwrap_err();
@@ -372,7 +386,8 @@ mod transport_tests {
         Some(NonceWindow::try_new(5_000).unwrap()),
         &signer,
       )
-      .unwrap();
+      .unwrap()
+      .into_body();
     assert_eq!(lk.listen_key().as_str(), "lk_sync_1");
 
     let transport_err = client.execute(&Ping).unwrap_err();
@@ -404,7 +419,8 @@ mod transport_tests {
       None,
       &signer,
     ))
-    .unwrap();
+    .unwrap()
+    .into_body();
     assert_eq!(privacy.status(), AccountPrivacyStatus::Private);
     let async_reqs = async_client.transport().take_requests();
     assert_eq!(async_reqs.len(), 1);
