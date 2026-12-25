@@ -193,7 +193,8 @@ fn select_active_futures_market(
 }
 
 /// Picks an actively traded standard Spot market (`symbolType == "0"`, `TRADING`, non-empty bid
-/// and ask on both sides, most recent trade timestamp) dynamically from live Spot metadata.
+/// and ask on both sides, recently traded, tightest relative bid-ask spread) dynamically from
+/// live Spot metadata so WebSocket book/depth streams tick promptly without hardcoding symbols.
 fn select_active_spot_market(
   info: &SpotExchangeInfo,
   book_tickers: Option<&[BookTicker]>,
@@ -209,6 +210,8 @@ fn select_active_spot_market(
     .iter()
     .map(|p| (p.symbol().as_str(), p.time().map_or(0, |t| t.as_millis())))
     .collect();
+  let max_trade_time = price_time_by_symbol.values().copied().max().unwrap_or(0);
+  let recent_cutoff = max_trade_time.saturating_sub(300_000);
 
   let mut candidates: Vec<_> = info
     .symbols()
@@ -218,22 +221,38 @@ fn select_active_spot_market(
       book_by_symbol.get(s.symbol().as_str()).is_some_and(|b| {
         b.bid_price().is_positive()
           && b.ask_price().is_positive()
+          && b.ask_price() >= b.bid_price()
           && b.bid_qty().is_positive()
           && b.ask_qty().is_positive()
       })
     })
     .collect();
 
+  let relative_spread = |sym: &str| -> Decimal {
+    book_by_symbol
+      .get(sym)
+      .and_then(|b| {
+        b.ask_price()
+          .checked_sub(b.bid_price())
+          .and_then(|spread| spread.checked_div(b.bid_price()))
+      })
+      .unwrap_or(Decimal::TEN)
+  };
+
   candidates.sort_by(|a, b| {
-    let ta = price_time_by_symbol
+    let a_recent = price_time_by_symbol
       .get(a.symbol().as_str())
       .copied()
-      .unwrap_or(0);
-    let tb = price_time_by_symbol
+      .unwrap_or(0)
+      >= recent_cutoff;
+    let b_recent = price_time_by_symbol
       .get(b.symbol().as_str())
       .copied()
-      .unwrap_or(0);
-    tb.cmp(&ta)
+      .unwrap_or(0)
+      >= recent_cutoff;
+    b_recent
+      .cmp(&a_recent)
+      .then_with(|| relative_spread(a.symbol().as_str()).cmp(&relative_spread(b.symbol().as_str())))
   });
 
   candidates

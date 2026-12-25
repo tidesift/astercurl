@@ -30,7 +30,7 @@ use astercurl::{
       },
       spot::SpotExchangeInfo,
     },
-    ws::WsDepthUpdate,
+    ws::WsMarketEvent,
   },
 };
 
@@ -415,18 +415,21 @@ fn ws_l2_book_live_spot_and_futures_pu_sync_fixture() {
   )
   .unwrap();
 
-  let stale: WsDepthUpdate = serde_json::from_str(
+  let stale = serde_json::from_str::<WsMarketEvent>(
     r#"{"e":"depthUpdate","E":1798207556990,"T":1798207556950,"s":"ASTERUSDT","U":8330750479,"u":8330750480,"pu":8330750466,"b":[],"a":[]}"#,
   )
-  .unwrap();
-  let bridge: WsDepthUpdate = serde_json::from_str(
+  .unwrap()
+  .unwrap_depth_update();
+  let bridge = serde_json::from_str::<WsMarketEvent>(
     r#"{"e":"depthUpdate","E":1798207557100,"T":1798207557050,"s":"ASTERUSDT","U":8330750562,"u":8330750562,"pu":8330750480,"b":[["0.40639","100.00"]],"a":[]}"#,
   )
-  .unwrap();
-  let next: WsDepthUpdate = serde_json::from_str(
+  .unwrap()
+  .unwrap_depth_update();
+  let next = serde_json::from_str::<WsMarketEvent>(
     r#"{"e":"depthUpdate","E":1798207557200,"T":1798207557150,"s":"ASTERUSDT","U":8330750900,"u":8330750900,"pu":8330750562,"b":[],"a":[["0.40654","50.00"]]}"#,
   )
-  .unwrap();
+  .unwrap()
+  .unwrap_depth_update();
 
   // Spot sync bridges on `pu <= lastUpdateId < u` and chains subsequent deltas via `pu == prev.u`.
   let mut spot_book = L2BookState::new(Symbol::from("ASTERUSDT"));
