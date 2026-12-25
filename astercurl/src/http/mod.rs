@@ -11,15 +11,18 @@ use astercurl_proto::{
 };
 #[cfg(feature = "serde")]
 use astercurl_types::{NonceUs, NonceWindow};
+pub use tidecurl_transport::FailedResponse;
 #[cfg(any(feature = "ureq", feature = "reqwest"))]
 use tidecurl_transport::HttpClientOptions;
 #[cfg(feature = "reqwest")]
 use tidecurl_transport::ReqwestTransport;
 #[cfg(feature = "ureq")]
 use tidecurl_transport::UreqTransport;
+#[cfg(feature = "serde")]
+use tidecurl_transport::http_types::Response;
 use tidecurl_transport::{
   AsyncHttpTransport, HttpOptionsError, RawHttpRequest, RawHttpResponse, SyncHttpTransport,
-  http_types::header::CONTENT_TYPE,
+  http_types::{HeaderMap, header::CONTENT_TYPE},
 };
 use vitrina::View;
 
@@ -52,9 +55,9 @@ pub enum HttpClientError<E> {
   #[error("HTTP transport failed: {0}")]
   Transport(#[source] E),
 
-  /// Decoding the HTTP response status or body failed.
+  /// Decoding the HTTP response status or body failed, retaining the full [`RawHttpResponse`].
   #[error("failed to decode AsterDEX HTTP response: {0}")]
-  Decode(#[from] DecodeError),
+  Decode(#[from] FailedResponse<DecodeError>),
 }
 
 /// Converts a protocol-layer [`EncodedRequest`] into a wire-ready [`RawHttpRequest`] targeting
@@ -78,12 +81,15 @@ pub fn build_raw_request(
   Ok(raw)
 }
 
-/// Parses AsterDEX `X-MBX-*` weight/order-count and `Retry-After` headers from a
-/// [`RawHttpResponse`].
-pub fn parse_response_headers(response: &RawHttpResponse) -> AsterResponseHeaders {
+/// Parses AsterDEX `X-MBX-*` weight/order-count and `Retry-After` headers from an
+/// [`http::HeaderMap`](HeaderMap).
+///
+/// Works on headers from both successful
+/// [`http::Response`](tidecurl_transport::http_types::Response) values and failed
+/// [`RawHttpResponse`] values inside [`FailedResponse`].
+pub fn parse_response_headers(headers: &HeaderMap) -> AsterResponseHeaders {
   AsterResponseHeaders::parse(
-    response
-      .headers()
+    headers
       .iter()
       .filter_map(|(name, value)| Some((name.as_str(), value.to_str().ok()?))),
   )
@@ -158,7 +164,8 @@ impl<T: SyncHttpTransport> SyncHttpClient<T> {
   }
 
   /// Encodes, transmits, and decodes a public or main-wallet-signed [`HttpOperation`] using the
-  /// default JSON codec.
+  /// default JSON codec, returning an [`http::Response`](Response) whose body is `Op::Response`
+  /// (call `.into_body()` for the value) alongside the response status, version, and headers.
   ///
   /// Returns [`HttpClientError::MissingAgentSigner`] if the operation requires delegated V3 agent
   /// signing; call [`execute_signed`](Self::execute_signed) for agent-signed endpoints.
@@ -171,12 +178,13 @@ impl<T: SyncHttpTransport> SyncHttpClient<T> {
   pub fn execute<Op: HttpOperation>(
     &self,
     operation: &Op,
-  ) -> Result<Op::Response, HttpClientError<T::Error>> {
+  ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
     self.execute_with_codec(operation, &SerdeJson)
   }
 
   /// Encodes, transmits, and decodes a public or main-wallet-signed [`HttpOperation`] using a
-  /// custom [`JsonCodec`].
+  /// custom [`JsonCodec`], returning an [`http::Response`](Response) whose body is `Op::Response`
+  /// alongside the response status, version, and headers.
   ///
   /// Returns [`HttpClientError::MissingAgentSigner`] if the operation requires delegated V3 agent
   /// signing.
@@ -189,17 +197,19 @@ impl<T: SyncHttpTransport> SyncHttpClient<T> {
     &self,
     operation: &Op,
     codec: &C,
-  ) -> Result<Op::Response, HttpClientError<T::Error>> {
+  ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
     let encoded = operation.encode(codec)?;
     if encoded.requires_agent_signature() {
       return Err(HttpClientError::MissingAgentSigner);
     }
     let response = self.send_encoded(encoded)?;
-    Ok(operation.decode(response.status_code(), response.body(), codec)?)
+    Ok(response.decode_with(|raw| operation.decode(raw.status_code(), raw.body(), codec))?)
   }
 
   /// Encodes, signs (when required by the operation), transmits, and decodes a typed
-  /// [`HttpOperation`] using the default JSON codec and delegated V3 [`AgentSigner`].
+  /// [`HttpOperation`] using the default JSON codec and delegated V3 [`AgentSigner`], returning
+  /// an [`http::Response`](Response) whose body is `Op::Response` alongside the response status,
+  /// version, and headers.
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -213,12 +223,14 @@ impl<T: SyncHttpTransport> SyncHttpClient<T> {
     nonce: NonceUs,
     nonce_window: Option<NonceWindow>,
     signer: &S,
-  ) -> Result<Op::Response, HttpClientError<T::Error>> {
+  ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
     self.execute_signed_with_codec(operation, creds, nonce, nonce_window, signer, &SerdeJson)
   }
 
   /// Encodes, signs (when required by the operation), transmits, and decodes a typed
-  /// [`HttpOperation`] using a custom [`JsonCodec`] and delegated V3 [`AgentSigner`].
+  /// [`HttpOperation`] using a custom [`JsonCodec`] and delegated V3 [`AgentSigner`], returning
+  /// an [`http::Response`](Response) whose body is `Op::Response` alongside the response status,
+  /// version, and headers.
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -232,7 +244,7 @@ impl<T: SyncHttpTransport> SyncHttpClient<T> {
     nonce_window: Option<NonceWindow>,
     signer: &S,
     codec: &C,
-  ) -> Result<Op::Response, HttpClientError<T::Error>> {
+  ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
     let encoded = operation.encode(codec)?;
     let request = if encoded.requires_agent_signature() {
       sign_agent_request(
@@ -247,7 +259,7 @@ impl<T: SyncHttpTransport> SyncHttpClient<T> {
       encoded
     };
     let response = self.send_encoded(request)?;
-    Ok(operation.decode(response.status_code(), response.body(), codec)?)
+    Ok(response.decode_with(|raw| operation.decode(raw.status_code(), raw.body(), codec))?)
   }
 }
 
@@ -324,7 +336,9 @@ impl<T: AsyncHttpTransport> AsyncHttpClient<T> {
   }
 
   /// Encodes, transmits asynchronously, and decodes a public or main-wallet-signed
-  /// [`HttpOperation`] using the default JSON codec.
+  /// [`HttpOperation`] using the default JSON codec, returning an [`http::Response`](Response)
+  /// whose body is `Op::Response` (call `.into_body()` for the value) alongside the response
+  /// status, version, and headers.
   ///
   /// Returns [`HttpClientError::MissingAgentSigner`] if the operation requires delegated V3 agent
   /// signing; call [`execute_signed`](Self::execute_signed) for agent-signed endpoints.
@@ -337,12 +351,13 @@ impl<T: AsyncHttpTransport> AsyncHttpClient<T> {
   pub async fn execute<Op: HttpOperation>(
     &self,
     operation: &Op,
-  ) -> Result<Op::Response, HttpClientError<T::Error>> {
+  ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
     self.execute_with_codec(operation, &SerdeJson).await
   }
 
   /// Encodes, transmits asynchronously, and decodes a public or main-wallet-signed
-  /// [`HttpOperation`] using a custom [`JsonCodec`].
+  /// [`HttpOperation`] using a custom [`JsonCodec`], returning an [`http::Response`](Response)
+  /// whose body is `Op::Response` alongside the response status, version, and headers.
   ///
   /// Returns [`HttpClientError::MissingAgentSigner`] if the operation requires delegated V3 agent
   /// signing.
@@ -355,17 +370,19 @@ impl<T: AsyncHttpTransport> AsyncHttpClient<T> {
     &self,
     operation: &Op,
     codec: &C,
-  ) -> Result<Op::Response, HttpClientError<T::Error>> {
+  ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
     let encoded = operation.encode(codec)?;
     if encoded.requires_agent_signature() {
       return Err(HttpClientError::MissingAgentSigner);
     }
     let response = self.send_encoded(encoded).await?;
-    Ok(operation.decode(response.status_code(), response.body(), codec)?)
+    Ok(response.decode_with(|raw| operation.decode(raw.status_code(), raw.body(), codec))?)
   }
 
   /// Encodes, signs (when required by the operation), transmits asynchronously, and decodes a
-  /// typed [`HttpOperation`] using the default JSON codec and delegated V3 [`AgentSigner`].
+  /// typed [`HttpOperation`] using the default JSON codec and delegated V3 [`AgentSigner`],
+  /// returning an [`http::Response`](Response) whose body is `Op::Response` alongside the response
+  /// status, version, and headers.
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -379,14 +396,16 @@ impl<T: AsyncHttpTransport> AsyncHttpClient<T> {
     nonce: NonceUs,
     nonce_window: Option<NonceWindow>,
     signer: &S,
-  ) -> Result<Op::Response, HttpClientError<T::Error>> {
+  ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
     self
       .execute_signed_with_codec(operation, creds, nonce, nonce_window, signer, &SerdeJson)
       .await
   }
 
   /// Encodes, signs (when required by the operation), transmits asynchronously, and decodes a
-  /// typed [`HttpOperation`] using a custom [`JsonCodec`] and delegated V3 [`AgentSigner`].
+  /// typed [`HttpOperation`] using a custom [`JsonCodec`] and delegated V3 [`AgentSigner`],
+  /// returning an [`http::Response`](Response) whose body is `Op::Response` alongside the response
+  /// status, version, and headers.
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -400,7 +419,7 @@ impl<T: AsyncHttpTransport> AsyncHttpClient<T> {
     nonce_window: Option<NonceWindow>,
     signer: &S,
     codec: &C,
-  ) -> Result<Op::Response, HttpClientError<T::Error>> {
+  ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
     let encoded = operation.encode(codec)?;
     let request = if encoded.requires_agent_signature() {
       sign_agent_request(
@@ -415,7 +434,7 @@ impl<T: AsyncHttpTransport> AsyncHttpClient<T> {
       encoded
     };
     let response = self.send_encoded(request).await?;
-    Ok(operation.decode(response.status_code(), response.body(), codec)?)
+    Ok(response.decode_with(|raw| operation.decode(raw.status_code(), raw.body(), codec))?)
   }
 }
 

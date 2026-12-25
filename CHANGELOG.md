@@ -9,6 +9,12 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
+### Changed
+
+- **Breaking:** `SyncHttpClient` and `AsyncHttpClient` `execute`, `execute_with_codec`, `execute_signed`, and `execute_signed_with_codec` now decode through `RawHttpResponse::decode_with` and return `http::Response<Op::Response>` (call `.into_body()` for the decoded value), preserving HTTP status, version, and headers on success.
+- **Breaking:** `HttpClientError::Decode` now holds `FailedResponse<DecodeError>` (re-exported at `astercurl::FailedResponse`, `astercurl::http::FailedResponse`, and `astercurl::transport::FailedResponse`) instead of a bare `DecodeError`, preserving the full `RawHttpResponse` on decode failure.
+- **Breaking:** `astercurl::http::parse_response_headers` now accepts `&http::HeaderMap` instead of `&RawHttpResponse`, allowing callers to parse `X-MBX-*` and `Retry-After` headers from both successful `http::Response` and failed `FailedResponse` responses.
+
 ### Added
 
 - Initialize the three-crate `astercurl` workspace (`astercurl-types`, `astercurl-proto`, `astercurl`) and CI workflows.
