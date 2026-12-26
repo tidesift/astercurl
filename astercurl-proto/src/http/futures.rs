@@ -893,27 +893,36 @@ impl HttpOperation for GetIndexReferences {
   }
 }
 
-/// `GET /fapi/v3/remainingOpenableNotionalValue` — remaining openable OI notional headroom.
+/// `GET /fapi/v3/remainingOpenableNotionalValue` — remaining openable OI notional headroom
+/// for a symbol at the specified leverage tier.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(new(const, attrs(inline)), get(const, attrs(inline)))]
 pub struct GetRemainingNotional {
   /// Futures symbol.
   symbol: Symbol,
+  /// Positive integer leverage tier (mandatory on AsterDEX V3).
+  leverage: u32,
 }
 
 impl HttpOperation for GetRemainingNotional {
   type Response = RemainingNotional;
 
   fn encode<C: JsonCodec>(&self, _codec: &C) -> Result<EncodedRequest, EncodeError> {
+    if self.leverage == 0 {
+      return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
+        "leverage must be greater than zero",
+      )));
+    }
     let mut q = QueryBuilder::new();
     q.push_str("symbol", self.symbol.as_str());
+    q.push_u64("leverage", u64::from(self.leverage));
     Ok(EncodedRequest::new(
       EndpointHost::FuturesRest,
       HttpMethod::Get,
       utf8_from_string(q.finish("/fapi/v3/remainingOpenableNotionalValue")),
       EncodedBody::Empty,
       AuthRequirement::Public,
-      1,
+      50,
       true,
     ))
   }

@@ -93,10 +93,11 @@ impl L2BookState {
 
   /// Applies an AsterDEX Futures V3 incremental [`WsDepthUpdate`].
   ///
-  /// Enforces the AsterDEX/Binance Futures synchronization contract:
+  /// Enforces the AsterDEX Futures synchronization contract:
   /// 1. Deltas with `u <= last_update_id` are stale and ignored.
-  /// 2. The first post-snapshot delta must bridge the snapshot (`U <= last_update_id + 1` and
-  ///    `u >= last_update_id + 1`).
+  /// 2. The first post-snapshot delta bridges the snapshot when `U <= last_update_id + 1 <= u`
+  ///    or when `pu <= last_update_id < u` (which happens when the snapshot landed on or after the
+  ///    symbol's previous update while global update IDs advanced on other symbols).
   /// 3. Every subsequent delta must satisfy `pu == prev.u` ([`WsDepthUpdate::chains_after`]).
   ///
   /// On a sequence gap, the book is cleared and reset so stale liquidity can never be served.
@@ -109,7 +110,11 @@ impl L2BookState {
     }
 
     if !self.synced_first_delta {
-      if delta.first_update_id().get() > prev.get().saturating_add(1) {
+      let bridges_by_range = delta.first_update_id().get() <= prev.get().saturating_add(1);
+      let bridges_by_pu = delta
+        .prev_final_update_id()
+        .is_some_and(|pu| pu.get() <= prev.get());
+      if !bridges_by_range && !bridges_by_pu {
         self.reset();
         return DepthApplyOutcome::SequenceGap {
           expected_prev_u: prev,
@@ -137,8 +142,10 @@ impl L2BookState {
 
   /// Applies an AsterDEX Spot V3 incremental [`WsDepthUpdate`].
   ///
-  /// Spot depth deltas omit `pu` and chain via `U == prev.u + 1` after the first post-snapshot
-  /// bridging delta (`U <= last_update_id + 1 <= u`).
+  /// AsterDEX Spot depth streams emit `pu` and use global update IDs across symbols, so when `pu`
+  /// is present the first delta bridges the snapshot via `U <= last_update_id + 1 <= u` or
+  /// `pu <= last_update_id < u`, and subsequent deltas chain via `pu == prev.u`. Feeds that omit
+  /// `pu` fall back to contiguous `U == prev.u + 1` chaining.
   pub fn apply_spot_delta(&mut self, delta: &WsDepthUpdate) -> DepthApplyOutcome {
     let Some(prev) = self.last_update_id else {
       return DepthApplyOutcome::AwaitingSnapshot;
@@ -149,6 +156,11 @@ impl L2BookState {
     let next_expected = prev.get().saturating_add(1);
     let valid = if !self.synced_first_delta {
       delta.first_update_id().get() <= next_expected
+        || delta
+          .prev_final_update_id()
+          .is_some_and(|pu| pu.get() <= prev.get())
+    } else if delta.prev_final_update_id().is_some() {
+      delta.chains_after(prev)
     } else {
       delta.first_update_id().get() == next_expected
     };

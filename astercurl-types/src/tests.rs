@@ -1141,7 +1141,7 @@ mod serde_tests {
 
   use super::*;
   use crate::{
-    ApiError, ContractType, IncomeType, OrderStatus, OrderType, Symbol, TimeInForce,
+    ApiError, Asset, ContractType, IncomeType, OrderStatus, OrderType, Symbol, TimeInForce,
     rest::{
       builder::{
         AgentInfo, ApproveAgentRequest, ApproveBuilderRequest, ApprovedBuilderUser,
@@ -1193,7 +1193,7 @@ mod serde_tests {
       ],
       "exchangeFilters": [],
       "assets": [
-        {"asset": "USDT", "marginAvailable": true, "autoAssetExchange": "-10000"}
+        {"asset": "USDT", "marginAvailable": true, "autoAssetExchange": "-10000", "assetType": "stable_coin"}
       ],
       "symbols": [
         {
@@ -1225,15 +1225,16 @@ mod serde_tests {
             {"filterType": "MAX_NUM_ORDERS", "limit": 200},
             {"filterType": "MAX_NUM_ALGO_ORDERS", "limit": 10},
             {"filterType": "MIN_NOTIONAL", "notional": "5"},
-            {"filterType": "PERCENT_PRICE", "multiplierUp": "1.1500", "multiplierDown": "0.8500", "multiplierDecimal": "4"}
+            {"filterType": "PERCENT_PRICE", "multiplierUp": "1.1500", "multiplierDown": "0.8500", "multiplierDecimal": "4", "ltMultiplierUp": "1.0300", "ltMultiplierDown": "0.9700"}
           ],
           "orderTypes": ["LIMIT", "MARKET", "STOP", "STOP_MARKET", "TAKE_PROFIT", "TAKE_PROFIT_MARKET", "TRAILING_STOP_MARKET"],
           "timeInForce": ["GTC", "IOC", "FOK", "GTX", "HIDDEN"],
           "name": "MBLUSDT Perpetual",
           "channel": "ASTER",
           "imn": "10000",
-          "symbolType": "PERP",
-          "tradingMode": "CLOB",
+          "symbolType": 0,
+          "tradingMode": 1,
+          "marginModeRestriction": "NORMAL",
           "twapMinNotional": "1000",
           "tags": ["NEW", "HOT"],
           "sequenceNo": 42,
@@ -1243,20 +1244,23 @@ mod serde_tests {
     }"#;
     let info: ExchangeInfo = serde_json::from_str(exchange_info_json).unwrap();
     assert_eq!(info.rate_limits()[1].limit(), -2);
+    assert_eq!(info.assets()[0].asset_type(), Some("stable_coin"));
     assert_eq!(info.symbols().len(), 1);
     let sym = &info.symbols()[0];
     assert_eq!(sym.contract_type(), &ContractType::Unspecified);
     assert!(sym.time_in_force().contains(&TimeInForce::Hidden));
     assert_eq!(sym.channel(), Some("ASTER"));
-    assert_eq!(sym.trading_mode(), Some("CLOB"));
+    assert_eq!(sym.symbol_type(), Some("0"));
+    assert_eq!(sym.trading_mode(), Some("1"));
+    assert_eq!(sym.margin_mode_restriction(), Some("NORMAL"));
     assert_eq!(sym.tags(), &["NEW", "HOT"]);
     assert_eq!(sym.sequence_no(), Some(42));
     assert_eq!(sym.filters().len(), 7);
     assert!(sym.filters()[6].is_percent_price());
-    assert_eq!(
-      sym.filters()[6].unwrap_percent_price().multiplier_decimal(),
-      4
-    );
+    let pct = sym.filters()[6].unwrap_percent_price();
+    assert_eq!(pct.multiplier_decimal(), 4);
+    assert_eq!(pct.lt_multiplier_up().unwrap().to_string(), "1.0300");
+    assert_eq!(pct.lt_multiplier_down().unwrap().to_string(), "0.9700");
   }
 
   #[test]
@@ -1272,14 +1276,27 @@ mod serde_tests {
     let fi: FundingInfo = serde_json::from_str(funding_json).unwrap();
     assert_eq!(fi.symbol(), &Symbol::from("BTCUSDT"));
     assert_eq!(fi.interest_rate().to_string(), "0.00010000");
-    assert_eq!(fi.funding_fee_cap().to_bits(), 0.02_f64.to_bits());
-    assert_eq!(fi.funding_fee_floor().to_bits(), (-0.02_f64).to_bits());
+    assert_eq!(fi.funding_interval_hours(), Some(8));
+    assert_eq!(fi.funding_fee_cap().unwrap().to_bits(), 0.02_f64.to_bits());
+    assert_eq!(
+      fi.funding_fee_floor().unwrap().to_bits(),
+      (-0.02_f64).to_bits()
+    );
+
+    let null_fi: FundingInfo = serde_json::from_str(
+      r#"{"symbol":"TESTUSDT","interestRate":"0.00010000","time":1798207558386,"fundingIntervalHours":null,"fundingFeeCap":null,"fundingFeeFloor":null}"#,
+    )
+    .unwrap();
+    assert_eq!(null_fi.funding_interval_hours(), None);
+    assert_eq!(null_fi.funding_fee_cap(), None);
+    assert_eq!(null_fi.funding_fee_floor(), None);
 
     let book: OrderBook = serde_json::from_str(
-      r#"{"lastUpdateId":705075280127,"E":1797007823100,"T":1797007823095,"bids":[["95000.1","1.5"]],"asks":[["95000.2","2.0"]]}"#,
+      r#"{"lastUpdateId":705075280127,"E":1797007823100,"T":1797007823095,"symbol":"BTCUSDT","bids":[["95000.1","1.5"]],"asks":[["95000.2","2.0"]]}"#,
     )
     .unwrap();
     assert_eq!(book.last_update_id(), UpdateId::new(705_075_280_127));
+    assert_eq!(book.symbol(), Some(&Symbol::from("BTCUSDT")));
     assert_eq!(book.bids().len(), 1);
 
     let trade: PublicTrade = serde_json::from_str(
@@ -1287,6 +1304,18 @@ mod serde_tests {
     )
     .unwrap();
     assert_eq!(trade.id(), TradeId::new(10));
+    assert_eq!(trade.quote_qty().unwrap().to_string(), "47500.05");
+    assert_eq!(trade.base_qty(), None);
+
+    let spot_trade_pub: PublicTrade = serde_json::from_str(
+      r#"{"id":11,"price":"0.40655","qty":"1064.91","baseQty":"2619.38260977","time":1798207542450,"isBuyerMaker":false}"#,
+    )
+    .unwrap();
+    assert_eq!(spot_trade_pub.quote_qty(), None);
+    assert_eq!(
+      spot_trade_pub.base_qty().unwrap().to_string(),
+      "2619.38260977"
+    );
 
     let agg: AggTrade = serde_json::from_str(
       r#"{"a":99,"p":"95000.1","q":"0.5","f":10,"l":12,"T":1797007823000,"m":false}"#,
@@ -1312,10 +1341,12 @@ mod serde_tests {
     .unwrap();
     assert_eq!(t24.count(), 500);
 
-    let pt: PriceTicker =
-      serde_json::from_str(r#"{"symbol":"BTCUSDT","price":"95000.0","time":1797007823000}"#)
-        .unwrap();
+    let pt: PriceTicker = serde_json::from_str(
+      r#"{"symbol":"BTCUSDT","price":"95000.0","type":"listing_price","time":1797007823000}"#,
+    )
+    .unwrap();
     assert_eq!(pt.price().to_string(), "95000.0");
+    assert_eq!(pt.price_type(), Some("listing_price"));
 
     let bt: BookTicker = serde_json::from_str(
       r#"{"symbol":"BTCUSDT","bidPrice":"95000.0","bidQty":"1.0","askPrice":"95000.1","askQty":"2.0","lastUpdateId":12345,"time":1797007823000}"#,
@@ -1324,19 +1355,26 @@ mod serde_tests {
     assert_eq!(bt.last_update_id(), Some(UpdateId::new(12345)));
 
     let idx: IndexReferences = serde_json::from_str(
-      r#"{"symbol":"BTCUSDT","time":1797007823000,"constituents":[{"exchange":"BINANCE","symbol":"BTCUSDT","weight":0.5}]}"#,
+      r#"{"symbol":"BTCUSDT","time":1797007823000,"references":[{"exchange":"binance","symbol":"BTCUSDT","weight":"0.43480174"}]}"#,
     )
     .unwrap();
     assert_eq!(idx.constituents().len(), 1);
+    let idx_legacy: IndexReferences = serde_json::from_str(
+      r#"{"symbol":"BTCUSDT","time":1797007823000,"constituents":[{"exchange":"BINANCE","symbol":"BTCUSDT","weight":0.5}]}"#,
+    )
+    .unwrap();
+    assert_eq!(idx_legacy.constituents().len(), 1);
 
     let rem: RemainingNotional =
-      serde_json::from_str(r#"{"symbol":"BTCUSDT","remainingOpenableNotionalValue":"-1"}"#)
-        .unwrap();
+      serde_json::from_str(r#"{"remainingOpenableNotionalValue":"-1"}"#).unwrap();
+    assert_eq!(rem.symbol(), None);
     assert_eq!(rem.remaining_openable_notional_value(), -Decimal::ONE);
 
-    let logo: AssetLogo =
-      serde_json::from_str(r#"{"asset":"ASTER","logoUrl":"https://cdn.asterdex.com/aster.png"}"#)
-        .unwrap();
+    let logo: AssetLogo = serde_json::from_str(
+      r#"{"assetCode":"ASTER","logoUrl":"https://cdn.asterdex.com/aster.png"}"#,
+    )
+    .unwrap();
+    assert_eq!(logo.asset(), &Asset::from("ASTER"));
     assert_eq!(logo.logo_url(), "https://cdn.asterdex.com/aster.png");
   }
 
@@ -1678,9 +1716,12 @@ mod serde_tests {
             "baseAssetPrecision": 8,
             "quotePrecision": 8,
             "baseAssetAddress": null,
+            "symbolType": 0,
             "filters": [
+              {"filterType":"MIN_NOTIONAL","minNotional":"5"},
+              {"filterType":"MAX_NOTIONAL","maxNotional":"1000000"},
               {"filterType":"NOTIONAL","minNotional":"10.0","applyMinToMarket":true,"maxNotional":"900000.0","applyMaxToMarket":false,"avgPriceMins":5},
-              {"filterType":"PERCENT_PRICE_BY_SIDE","bidMultiplierUp":"1.2","bidMultiplierDown":"0.8","askMultiplierUp":"1.2","askMultiplierDown":"0.8","avgPriceMins":5}
+              {"filterType":"PERCENT_PRICE_BY_SIDE","bidMultiplierUp":"1.2","bidMultiplierDown":"0.8","askMultiplierUp":"1.2","askMultiplierDown":"0.8","avgPriceMins":5,"multiplierDecimal":"1"}
             ],
             "orderTypes": ["LIMIT", "MARKET", "LIMIT_MAKER"],
             "timeInForce": ["GTC", "IOC", "FOK"]
@@ -1690,8 +1731,31 @@ mod serde_tests {
     )
     .unwrap();
     assert_eq!(spot_info.symbols()[0].base_asset_address(), None);
-    assert!(spot_info.symbols()[0].filters()[0].is_notional());
-    assert!(spot_info.symbols()[0].filters()[1].is_percent_price_by_side());
+    assert_eq!(spot_info.symbols()[0].symbol_type(), Some("0"));
+    assert!(spot_info.symbols()[0].filters()[0].is_min_notional());
+    assert_eq!(
+      spot_info.symbols()[0].filters()[0]
+        .unwrap_min_notional()
+        .notional()
+        .to_string(),
+      "5"
+    );
+    assert!(spot_info.symbols()[0].filters()[1].is_max_notional());
+    assert_eq!(
+      spot_info.symbols()[0].filters()[1]
+        .unwrap_max_notional()
+        .max_notional()
+        .to_string(),
+      "1000000"
+    );
+    assert!(spot_info.symbols()[0].filters()[2].is_notional());
+    assert!(spot_info.symbols()[0].filters()[3].is_percent_price_by_side());
+    assert_eq!(
+      spot_info.symbols()[0].filters()[3]
+        .unwrap_percent_price_by_side()
+        .multiplier_decimal(),
+      Some(1)
+    );
 
     let spot_req: SpotOrderRequest = serde_json::from_str(
       r#"{"symbol":"ASTERUSDT","side":"BUY","type":"MARKET","quoteOrderQty":"100.0","newOrderRespType":"FULL"}"#,
@@ -1763,10 +1827,21 @@ mod serde_tests {
     assert_eq!(stake.staked_amount().to_string(), "100.0");
 
     let fee_est: WithdrawFeeEstimate = serde_json::from_str(
-      r#"{"chainId":56,"asset":"USDT","gasCost":0.0012,"gasUsdValue":"0.75","fee":"0.5"}"#,
+      r#"{"chainId":56,"asset":"USDT","gasPrice":20848000,"gasLimit":200000,"nativePrice":1590.13,"tokenPrice":0.99942,"gasCost":2.2E-4,"gasUsdValue":"0.75","fee":"0.5"}"#,
     )
     .unwrap();
     assert_eq!(fee_est.chain_id(), Some(ChainId::new(56)));
+    assert_eq!(fee_est.asset(), Some(&Asset::from("USDT")));
+    assert_eq!(fee_est.gas_limit(), Some(200_000));
+    assert_eq!(fee_est.gas_cost().unwrap().to_string(), "0.00022");
+
+    let live_fee_est: WithdrawFeeEstimate = serde_json::from_str(
+      r#"{"gasLimit":200000,"tokenPrice":0.999415,"gasCost":0.11,"gasUsdValue":0.1}"#,
+    )
+    .unwrap();
+    assert_eq!(live_fee_est.asset(), None);
+    assert_eq!(live_fee_est.gas_limit(), Some(200_000));
+    assert_eq!(live_fee_est.token_price().unwrap().to_string(), "0.999415");
   }
 
   #[test]
@@ -2038,7 +2113,7 @@ mod serde_tests {
     use crate::{
       utils::serde::{
         BufferedValue, bool_str_or_bool, decimal_str_or_num, opt_decimal_str_or_num,
-        opt_utf8_or_int, u32_str_or_num, utf8_or_int,
+        opt_u32_str_or_num, opt_utf8_or_int, u32_str_or_num, utf8_or_int,
       },
       ws::{WsDepthUpdate, WsGetPropertyParams, WsSetPropertyParams, WsStreamName},
     };
@@ -2109,6 +2184,8 @@ mod serde_tests {
       odec: Option<Decimal>,
       #[serde(with = "crate::utils::serde::u32_str_or_num")]
       u32v: u32,
+      #[serde(with = "crate::utils::serde::opt_u32_str_or_num")]
+      ou32v: Option<u32>,
       #[serde(with = "crate::utils::serde::bool_str_or_bool")]
       bv: bool,
       #[serde(with = "crate::utils::serde::utf8_or_int")]
@@ -2124,6 +2201,7 @@ mod serde_tests {
       dec: Decimal::TEN,
       odec: Some(Decimal::ONE),
       u32v: 42,
+      ou32v: Some(7),
       bv: true,
       uv: Utf8Bytes::from_static("id1"),
       ouv: Some(Utf8Bytes::from_static("id2")),
@@ -2135,6 +2213,7 @@ mod serde_tests {
     assert_eq!(dec_pop.dec, Decimal::TEN);
     assert_eq!(dec_pop.odec, Some(Decimal::ONE));
     assert_eq!(dec_pop.u32v, 42);
+    assert_eq!(dec_pop.ou32v, Some(7));
     assert!(dec_pop.bv);
     assert_eq!(dec_pop.uv.as_str(), "id1");
     assert_eq!(dec_pop.ouv.as_deref(), Some("id2"));
@@ -2145,6 +2224,7 @@ mod serde_tests {
       dec: Decimal::ZERO,
       odec: None,
       u32v: 0,
+      ou32v: None,
       bv: false,
       uv: Utf8Bytes::from_static("0"),
       ouv: None,
@@ -2153,13 +2233,15 @@ mod serde_tests {
     let enc_empty = serde_json::to_string(&empty_wrap).unwrap();
     assert!(enc_empty.contains(r#""es":null"#));
     assert!(enc_empty.contains(r#""odec":null"#));
+    assert!(enc_empty.contains(r#""ou32v":null"#));
     assert!(enc_empty.contains(r#""ouv":null"#));
     let dec_null: AdapterWrap = serde_json::from_str(
-      r#"{"es":null,"dec":"0","odec":null,"u32v":0,"bv":false,"uv":0,"ouv":null,"tv":null}"#,
+      r#"{"es":null,"dec":"0","odec":null,"u32v":0,"ou32v":null,"bv":false,"uv":0,"ouv":null,"tv":null}"#,
     )
     .unwrap();
     assert_eq!(dec_null.es, None);
     assert_eq!(dec_null.odec, None);
+    assert_eq!(dec_null.ou32v, None);
     assert_eq!(dec_null.ouv, None);
     assert!(dec_null.tv.is_empty());
 
@@ -2229,7 +2311,7 @@ mod serde_tests {
       opt_decimal_str_or_num::deserialize(TestDe::Some(Box::new(TestDe::Bool(false)))).is_err()
     );
 
-    // u32_str_or_num visitor branches.
+    // u32_str_or_num and opt_u32_str_or_num visitor branches.
     assert_eq!(u32_str_or_num::deserialize(TestDe::U64(12)).unwrap(), 12);
     assert!(u32_str_or_num::deserialize(TestDe::U64(u64::MAX)).is_err());
     assert_eq!(u32_str_or_num::deserialize(TestDe::I64(13)).unwrap(), 13);
@@ -2237,6 +2319,51 @@ mod serde_tests {
     assert_eq!(u32_str_or_num::deserialize(TestDe::Str("14")).unwrap(), 14);
     assert!(u32_str_or_num::deserialize(TestDe::Str("nope")).is_err());
     assert!(u32_str_or_num::deserialize(TestDe::Bool(true)).is_err());
+
+    assert_eq!(opt_u32_str_or_num::deserialize(TestDe::None).unwrap(), None);
+    assert_eq!(opt_u32_str_or_num::deserialize(TestDe::Unit).unwrap(), None);
+    assert_eq!(
+      opt_u32_str_or_num::deserialize(TestDe::Str("")).unwrap(),
+      None
+    );
+    assert_eq!(
+      opt_u32_str_or_num::deserialize(TestDe::Str("15")).unwrap(),
+      Some(15)
+    );
+    assert_eq!(
+      opt_u32_str_or_num::deserialize(TestDe::U64(16)).unwrap(),
+      Some(16)
+    );
+    assert_eq!(
+      opt_u32_str_or_num::deserialize(TestDe::I64(17)).unwrap(),
+      Some(17)
+    );
+    assert!(opt_u32_str_or_num::deserialize(TestDe::Bool(true)).is_err());
+    assert_eq!(
+      opt_u32_str_or_num::deserialize(TestDe::Some(Box::new(TestDe::None))).unwrap(),
+      None
+    );
+    assert_eq!(
+      opt_u32_str_or_num::deserialize(TestDe::Some(Box::new(TestDe::Unit))).unwrap(),
+      None
+    );
+    assert_eq!(
+      opt_u32_str_or_num::deserialize(TestDe::Some(Box::new(TestDe::Str("")))).unwrap(),
+      None
+    );
+    assert_eq!(
+      opt_u32_str_or_num::deserialize(TestDe::Some(Box::new(TestDe::Str("18")))).unwrap(),
+      Some(18)
+    );
+    assert_eq!(
+      opt_u32_str_or_num::deserialize(TestDe::Some(Box::new(TestDe::U64(19)))).unwrap(),
+      Some(19)
+    );
+    assert_eq!(
+      opt_u32_str_or_num::deserialize(TestDe::Some(Box::new(TestDe::I64(20)))).unwrap(),
+      Some(20)
+    );
+    assert!(opt_u32_str_or_num::deserialize(TestDe::Some(Box::new(TestDe::Bool(false)))).is_err());
 
     // bool_str_or_bool visitor branches.
     assert!(bool_str_or_bool::deserialize(TestDe::Bool(true)).unwrap());

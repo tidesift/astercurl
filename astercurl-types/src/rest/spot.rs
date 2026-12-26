@@ -59,9 +59,25 @@ pub struct NotionalFilter {
   avg_price_mins: Option<u32>,
 }
 
-/// Spot `PERCENT_PRICE_BY_SIDE` asymmetric bid/ask price band filter.
+/// Spot `MAX_NOTIONAL` filter cap.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
 #[view(view = copy, new(const, attrs(inline)), get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct MaxNotionalFilter {
+  /// Maximum allowed order notional value.
+  max_notional: Decimal,
+}
+
+/// Spot `PERCENT_PRICE_BY_SIDE` asymmetric bid/ask price band filter.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
+#[view(
+  view = copy,
+  new(const, attrs(inline)),
+  with(attrs(inline)),
+  get(const, attrs(inline))
+)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
@@ -80,6 +96,17 @@ pub struct PercentPriceBySideFilter {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   avg_price_mins: Option<u32>,
+  /// Optional decimal precision used when rounding multiplier bounds (string or integer on wire).
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(
+      default,
+      skip_serializing_if = "Option::is_none",
+      with = "crate::utils::serde::opt_u32_str_or_num"
+    )
+  )]
+  multiplier_decimal: Option<u32>,
 }
 
 /// Spot `TRAILING_DELTA` filter bounds (in basis points).
@@ -137,6 +164,9 @@ pub enum SpotSymbolFilter {
   /// Minimum order notional (`"MIN_NOTIONAL"`).
   #[cfg_attr(feature = "serde", serde(rename = "MIN_NOTIONAL"))]
   MinNotional(MinNotionalFilter),
+  /// Maximum order notional (`"MAX_NOTIONAL"`).
+  #[cfg_attr(feature = "serde", serde(rename = "MAX_NOTIONAL"))]
+  MaxNotional(MaxNotionalFilter),
   /// Min/max order notional bounds (`"NOTIONAL"`).
   #[cfg_attr(feature = "serde", serde(rename = "NOTIONAL"))]
   Notional(NotionalFilter),
@@ -273,6 +303,17 @@ pub struct SpotSymbol {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   listing_time: Option<TimestampMs>,
+  /// Optional Aster-specific symbol classification (`symbolType`; integer or string on wire).
+  #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(
+      default,
+      skip_serializing_if = "Option::is_none",
+      with = "crate::utils::serde::opt_utf8_or_int"
+    )
+  )]
+  symbol_type: Option<Utf8Bytes>,
 }
 
 /// Complete Spot V3 exchange metadata returned by `GET /api/v3/exchangeInfo`.

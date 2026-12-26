@@ -224,6 +224,13 @@ pub struct FuturesAsset {
     )
   )]
   auto_asset_exchange: Option<Decimal>,
+  /// Optional collateral asset classification (for example, `"crypto"`, `"stable_coin"`, `"stock"`, `"other"`).
+  #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  asset_type: Option<Utf8Bytes>,
 }
 
 /// `PRICE_FILTER` symbol filter bounds.
@@ -282,7 +289,8 @@ pub struct MaxNumOrdersFilter {
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct MinNotionalFilter {
-  /// Minimum required notional value (`price * quantity`).
+  /// Minimum required notional value (`price * quantity`; `"notional"` on Futures, `"minNotional"` on Spot).
+  #[cfg_attr(feature = "serde", serde(alias = "minNotional"))]
   notional: Decimal,
 }
 
@@ -290,7 +298,12 @@ pub struct MinNotionalFilter {
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
-#[view(view = copy, new(const, attrs(inline)), get(const, attrs(inline)))]
+#[view(
+  view = copy,
+  new(const, attrs(inline)),
+  with(attrs(inline)),
+  get(const, attrs(inline))
+)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
@@ -302,6 +315,20 @@ pub struct PercentPriceFilter {
   /// Decimal precision used when rounding multiplier bounds (accepts string or integer on wire).
   #[cfg_attr(feature = "serde", serde(with = "crate::utils::serde::u32_str_or_num"))]
   multiplier_decimal: u32,
+  /// Optional upper limit-order multiplier (`ltMultiplierUp`, present on Futures V3).
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  lt_multiplier_up: Option<Decimal>,
+  /// Optional lower limit-order multiplier (`ltMultiplierDown`, present on Futures V3).
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  lt_multiplier_down: Option<Decimal>,
 }
 
 /// Futures symbol validation filter discriminated by `"filterType"`.
@@ -343,9 +370,10 @@ pub enum SymbolFilter {
 
 /// Perpetual or delivery futures symbol specification returned by `GET /fapi/v3/exchangeInfo`.
 ///
-/// Explicitly models all 33 live-observed AsterDEX fields, including Aster-specific metadata
-/// (`channel`, `createTime`, `imn`, `name`, `sequenceNo`, `symbolType`, `tags`, `tradingMode`,
-/// `twapMinNotional`) and empty-string `contractType: ""` via [`ContractType::Unspecified`].
+/// Explicitly models all live-observed AsterDEX fields, including Aster-specific metadata
+/// (`channel`, `createTime`, `imn`, `marginModeRestriction`, `name`, `sequenceNo`, `symbolType`,
+/// `tags`, `tradingMode`, `twapMinNotional`) and empty-string `contractType: ""` via
+/// [`ContractType::Unspecified`].
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
@@ -440,20 +468,35 @@ pub struct FuturesSymbol {
     )
   )]
   imn: Option<Decimal>,
-  /// Aster-specific symbol classification (`symbolType`).
+  /// Aster-specific symbol classification (`symbolType`; integer or string on wire).
   #[view(get(const = false))]
   #[cfg_attr(
     feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
+    serde(
+      default,
+      skip_serializing_if = "Option::is_none",
+      with = "crate::utils::serde::opt_utf8_or_int"
+    )
   )]
   symbol_type: Option<Utf8Bytes>,
-  /// Aster-specific trading mode (`tradingMode`).
+  /// Aster-specific trading mode (`tradingMode`; integer or string on wire).
+  #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(
+      default,
+      skip_serializing_if = "Option::is_none",
+      with = "crate::utils::serde::opt_utf8_or_int"
+    )
+  )]
+  trading_mode: Option<Utf8Bytes>,
+  /// Aster-specific margin mode restriction (`marginModeRestriction`, for example `"NORMAL"`).
   #[view(get(const = false))]
   #[cfg_attr(
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
-  trading_mode: Option<Utf8Bytes>,
+  margin_mode_restriction: Option<Utf8Bytes>,
   /// Aster-specific minimum notional value required for TWAP orders (`twapMinNotional`).
   #[cfg_attr(
     feature = "serde",
@@ -539,13 +582,19 @@ pub struct ExchangeInfo {
 pub struct OrderBook {
   /// Last book update sequence ID used to anchor local L2 depth streams.
   last_update_id: UpdateId,
-  /// Message output timestamp in Unix milliseconds (`E`, present on Futures V3).
+  /// Optional trading symbol (present on Spot V3 depth snapshots).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  symbol: Option<Symbol>,
+  /// Message output timestamp in Unix milliseconds (`E`, present on Futures and Spot V3).
   #[cfg_attr(
     feature = "serde",
     serde(rename = "E", default, skip_serializing_if = "Option::is_none")
   )]
   message_output_time: Option<TimestampMs>,
-  /// Transaction timestamp in Unix milliseconds (`T`, present on Futures V3).
+  /// Transaction timestamp in Unix milliseconds (`T`, present on Futures and Spot V3).
   #[cfg_attr(
     feature = "serde",
     serde(rename = "T", default, skip_serializing_if = "Option::is_none")
@@ -560,6 +609,8 @@ pub struct OrderBook {
 }
 
 /// Public market trade returned by `GET /fapi/v3/trades`, `historicalTrades`, and Spot equivalents.
+///
+/// Futures V3 emits `quoteQty` while Spot V3 emits `baseQty`.
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
@@ -572,15 +623,25 @@ pub struct PublicTrade {
   id: TradeId,
   /// Execution price.
   price: Decimal,
-  /// Base asset quantity.
+  /// Trade quantity.
   qty: Decimal,
-  /// Quote asset notional value.
-  quote_qty: Decimal,
+  /// Quote asset notional value (present on Futures V3).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  quote_qty: Option<Decimal>,
+  /// Base asset quantity field emitted by Spot V3 (`baseQty`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  base_qty: Option<Decimal>,
   /// Execution timestamp in Unix milliseconds.
   time: TimestampMs,
   /// `true` if the buyer was the resting maker (sell aggressor).
   is_buyer_maker: bool,
-  /// Optional best-match flag (present on Spot V3).
+  /// Optional best-match flag (present on some Spot V3 responses).
   #[cfg_attr(
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
@@ -681,8 +742,9 @@ pub struct FundingRateRecord {
 
 /// Per-symbol funding interval and cap/floor metadata returned by `GET /fapi/v3/fundingInfo`.
 ///
-/// **Live-verified wire quirk:** `fundingFeeCap` (`0.02`) and `fundingFeeFloor` (`-0.02`) are
-/// serialized as JSON floats (`f64`), whereas `interestRate` is a base-10 [`Decimal`] string.
+/// `fundingFeeCap` (`0.02`) and `fundingFeeFloor` (`-0.02`) are serialized as JSON floats (`f64`)
+/// and may be `null` alongside `fundingIntervalHours` for unconfigured symbols, whereas
+/// `interestRate` is a base-10 [`Decimal`] string.
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 #[derive(Debug, Clone, PartialEq, View)]
@@ -697,12 +759,24 @@ pub struct FundingInfo {
   interest_rate: Decimal,
   /// Last update timestamp in Unix milliseconds.
   time: TimestampMs,
-  /// Funding settlement cadence in hours (for example, `8` or `4`).
-  funding_interval_hours: u32,
-  /// Upper funding fee cap (JSON float on live wire, e.g. `0.02`).
-  funding_fee_cap: f64,
-  /// Lower funding fee floor (JSON float on live wire, e.g. `-0.02`).
-  funding_fee_floor: f64,
+  /// Funding settlement cadence in hours (for example, `8` or `4`; `None` when null/unconfigured).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  funding_interval_hours: Option<u32>,
+  /// Upper funding fee cap (JSON float on live wire, e.g. `0.02`; `None` when null/unconfigured).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  funding_fee_cap: Option<f64>,
+  /// Lower funding fee floor (JSON float on live wire, e.g. `-0.02`; `None` when null/unconfigured).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  funding_fee_floor: Option<f64>,
 }
 
 /// 24-hour rolling market statistics returned by `GET /fapi/v3/ticker/24hr`.
@@ -761,12 +835,19 @@ pub struct PriceTicker {
   symbol: Symbol,
   /// Latest trade price.
   price: Decimal,
-  /// Transaction timestamp in Unix milliseconds (present on Futures V3).
+  /// Transaction timestamp in Unix milliseconds (present on Futures and Spot V3).
   #[cfg_attr(
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   time: Option<TimestampMs>,
+  /// Optional price source classification (for example, `"listing_price"` on Spot V3).
+  #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(rename = "type", default, skip_serializing_if = "Option::is_none")
+  )]
+  price_type: Option<Utf8Bytes>,
 }
 
 /// Best bid/ask ticker returned by `GET /fapi/v3/ticker/bookTicker` and `GET /api/v3/ticker/bookTicker`.
@@ -841,8 +922,17 @@ pub struct IndexReferences {
   symbol: Symbol,
   /// Snapshot timestamp in Unix milliseconds.
   time: TimestampMs,
-  /// Underlying constituent price feeds.
+  /// Underlying constituent price feeds (`"references"` on the live wire).
   #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(
+      rename = "references",
+      alias = "constituents",
+      default,
+      with = "crate::utils::serde::thin_vec_or_null"
+    )
+  )]
   constituents: ThinVec<IndexConstituent>,
 }
 
@@ -856,8 +946,12 @@ pub struct IndexReferences {
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct RemainingNotional {
-  /// Futures symbol.
-  symbol: Symbol,
+  /// Optional futures symbol (omitted by live AsterDEX responses).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  symbol: Option<Symbol>,
   /// Remaining openable notional value in quote currency (`"-1"` indicates unlimited).
   #[cfg_attr(
     feature = "serde",
@@ -875,7 +969,8 @@ pub struct RemainingNotional {
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct AssetLogo {
-  /// Asset ticker.
+  /// Asset ticker (`"assetCode"` on the live wire).
+  #[cfg_attr(feature = "serde", serde(rename = "assetCode", alias = "asset"))]
   asset: Asset,
   /// Public URL of the asset icon.
   #[view(get(const = false))]

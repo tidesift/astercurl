@@ -239,6 +239,101 @@ pub(crate) mod u32_str_or_num {
   }
 }
 
+struct OptU32StrOrNumVisitor;
+
+impl<'de> Visitor<'de> for OptU32StrOrNumVisitor {
+  type Value = Option<u32>;
+
+  fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.write_str("an optional u32 integer or decimal string")
+  }
+
+  fn visit_none<E: Error>(self) -> Result<Self::Value, E> {
+    Ok(None)
+  }
+
+  fn visit_unit<E: Error>(self) -> Result<Self::Value, E> {
+    Ok(None)
+  }
+
+  fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+    deserializer.deserialize_any(OptU32InnerVisitor)
+  }
+
+  fn visit_u64<E: Error>(self, value: u64) -> Result<Self::Value, E> {
+    U32StrOrNumVisitor.visit_u64(value).map(Some)
+  }
+
+  fn visit_i64<E: Error>(self, value: i64) -> Result<Self::Value, E> {
+    U32StrOrNumVisitor.visit_i64(value).map(Some)
+  }
+
+  fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
+    if value.is_empty() {
+      Ok(None)
+    } else {
+      U32StrOrNumVisitor.visit_str(value).map(Some)
+    }
+  }
+}
+
+struct OptU32InnerVisitor;
+
+impl Visitor<'_> for OptU32InnerVisitor {
+  type Value = Option<u32>;
+
+  fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.write_str("a u32 integer, decimal string, empty string, or null")
+  }
+
+  fn visit_none<E: Error>(self) -> Result<Self::Value, E> {
+    Ok(None)
+  }
+
+  fn visit_unit<E: Error>(self) -> Result<Self::Value, E> {
+    Ok(None)
+  }
+
+  fn visit_u64<E: Error>(self, value: u64) -> Result<Self::Value, E> {
+    U32StrOrNumVisitor.visit_u64(value).map(Some)
+  }
+
+  fn visit_i64<E: Error>(self, value: i64) -> Result<Self::Value, E> {
+    U32StrOrNumVisitor.visit_i64(value).map(Some)
+  }
+
+  fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
+    if value.is_empty() {
+      Ok(None)
+    } else {
+      U32StrOrNumVisitor.visit_str(value).map(Some)
+    }
+  }
+}
+
+/// Optional variant of [`u32_str_or_num`] that also treats `null` and `""` as `None`.
+pub(crate) mod opt_u32_str_or_num {
+  use super::*;
+
+  #[inline]
+  pub(crate) fn serialize<S: Serializer>(
+    value: &Option<u32>,
+    serializer: S,
+  ) -> Result<S::Ok, S::Error> {
+    match value {
+      Some(v) => serializer.collect_str(v),
+      None => serializer.serialize_none(),
+    }
+  }
+
+  #[inline]
+  pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+    deserializer: D,
+  ) -> Result<Option<u32>, D::Error> {
+    deserializer.deserialize_option(OptU32StrOrNumVisitor)
+  }
+}
+
 struct BoolStrOrBoolVisitor;
 
 impl Visitor<'_> for BoolStrOrBoolVisitor {
