@@ -1315,7 +1315,7 @@ impl HttpOperation for CancelOrder {
       EncodedBody::Empty,
       AuthRequirement::AgentSigned,
       1,
-      self.orig_client_order_id.is_none(),
+      false,
     ))
   }
 
@@ -1365,7 +1365,7 @@ impl HttpOperation for GuardedCancelOrder {
       EncodedBody::Empty,
       AuthRequirement::AgentSigned,
       1,
-      true,
+      false,
     ))
   }
 
@@ -2079,7 +2079,24 @@ impl HttpOperation for GetLeverageBrackets {
     body: &[u8],
     codec: &C,
   ) -> Result<Self::Response, DecodeError> {
-    decode_aster_response(status, body, codec)
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum BracketResponse {
+      List(ThinVec<LeverageBracket>),
+      Single(LeverageBracket),
+    }
+
+    match decode_aster_response(status, body, codec)? {
+      BracketResponse::List(brackets) => Ok(brackets),
+      BracketResponse::Single(bracket) if self.symbol.is_some() => {
+        let mut brackets = ThinVec::new();
+        brackets.push(bracket);
+        Ok(brackets)
+      }
+      BracketResponse::Single(_) => Err(DecodeError::Json(JsonError::new(
+        "unfiltered leverage brackets response must be a list",
+      ))),
+    }
   }
 }
 
@@ -2289,8 +2306,8 @@ impl HttpOperation for WalletTransfer {
       Utf8Bytes::from_static("/fapi/v3/asset/wallet/transfer"),
       EncodedBody::FormUrlEncoded(q.into_query().into_bytes()),
       AuthRequirement::AgentSigned,
-      5,
-      true,
+      50,
+      false,
     ))
   }
 
@@ -2319,7 +2336,7 @@ impl HttpOperation for CreateListenKey {
       EncodedBody::Empty,
       AuthRequirement::AgentSigned,
       1,
-      true,
+      false,
     ))
   }
 
@@ -2348,7 +2365,7 @@ impl HttpOperation for KeepaliveListenKey {
       EncodedBody::Empty,
       AuthRequirement::AgentSigned,
       1,
-      true,
+      false,
     ))
   }
 
@@ -2377,7 +2394,7 @@ impl HttpOperation for CloseListenKey {
       EncodedBody::Empty,
       AuthRequirement::AgentSigned,
       1,
-      true,
+      false,
     ))
   }
 

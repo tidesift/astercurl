@@ -1826,8 +1826,12 @@ pub struct AccountTrade {
   qty: Decimal,
   /// Realized PnL from this fill.
   realized_pnl: Decimal,
-  /// Margin asset used for this trade.
-  margin_asset: Asset,
+  /// Margin asset used for this trade, when supplied by the venue.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  margin_asset: Option<Asset>,
   /// Executed quote notional value.
   quote_qty: Decimal,
   /// Trading commission paid.

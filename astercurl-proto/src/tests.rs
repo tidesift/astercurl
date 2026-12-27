@@ -260,8 +260,8 @@ mod alloc_tests {
     );
 
     let mut nonces = NonceTracker::new();
-    let n1 = nonces.next_nonce(1_700_000_000_000_000);
-    let n2 = nonces.next_nonce(1_700_000_000_000_000);
+    let n1 = nonces.next_nonce(1_700_000_000_000_000).unwrap();
+    let n2 = nonces.next_nonce(1_700_000_000_000_000).unwrap();
     assert_eq!(n2.get(), n1.get() + 1);
     assert!(nonces.has_seen(n1));
     assert!(nonces.has_seen(n2));
@@ -270,7 +270,7 @@ mod alloc_tests {
 
     // Evicts oldest entry past 100 tracked nonces.
     for i in 0..100_u64 {
-      let _ = nonces.next_nonce(1_700_000_000_000_010 + i);
+      let _ = nonces.next_nonce(1_700_000_000_000_010 + i).unwrap();
     }
     assert!(!nonces.has_seen(n1));
 
@@ -392,7 +392,7 @@ mod alloc_tests {
 
     let mut nonces = NonceTracker::new();
     assert_eq!(nonces.last(), None);
-    let n1 = nonces.next_nonce(1_700_000_000_000_000);
+    let n1 = nonces.next_nonce(1_700_000_000_000_000).unwrap();
     assert_eq!(nonces.last(), Some(n1));
 
     let creds = AgentCredentials::try_new(
@@ -473,13 +473,13 @@ mod serde_tests {
         SubmitBatchTransfer,
       },
       futures::{
-        BatchOrderResult, CancelAllOpenOrders, CancelOrder, CreateListenKey, GetAccountInfo,
-        GetAllBookTickers, GetBalance, GetBookTicker, GetCommissionRate, GetDepth, GetExchangeInfo,
-        GetFundingInfo, GetFundingRate, GetIncome, GetIncomePage, GetIndexPriceKlines, GetKlines,
-        GetLeverageBrackets, GetMmpConfig, GetOpenOrders, GetPositionRisk, GetPremiumIndex,
-        GetServerTime, GetTicker24hr, GuardedCancelOrder, KeepaliveListenKey, ModifyOrder, Ping,
-        PlaceBatchOrders, PlaceChaseOrder, PlaceOrder, QueryOrder, ResetMmp, SetMmpConfig,
-        WalletTransfer,
+        BatchOrderResult, CancelAllOpenOrders, CancelOrder, CloseListenKey, CreateListenKey,
+        GetAccountInfo, GetAllBookTickers, GetBalance, GetBookTicker, GetCommissionRate, GetDepth,
+        GetExchangeInfo, GetFundingInfo, GetFundingRate, GetIncome, GetIncomePage,
+        GetIndexPriceKlines, GetKlines, GetLeverageBrackets, GetMmpConfig, GetOpenOrders,
+        GetPositionRisk, GetPremiumIndex, GetServerTime, GetTicker24hr, GuardedCancelOrder,
+        KeepaliveListenKey, ModifyOrder, Ping, PlaceBatchOrders, PlaceChaseOrder, PlaceOrder,
+        QueryOrder, ResetMmp, SetMmpConfig, WalletTransfer,
       },
       spot::{
         CancelSpotOrder, CreateSpotListenKey, EstimateWithdrawFee, GetSpotAccount, GetSpotDepth,
@@ -679,10 +679,10 @@ mod serde_tests {
   }
 
   #[test]
-  fn futures_cancel_retry_safety_depends_on_identifier() {
+  fn futures_cancel_is_not_retry_safe_for_either_identifier() {
     let symbol = Symbol::from("BTCUSDT");
     let by_id = CancelOrder::new(symbol.clone()).with_order_id(OrderId::new(77));
-    assert!(by_id.encode(&SerdeJson).unwrap().idempotent());
+    assert!(!by_id.encode(&SerdeJson).unwrap().idempotent());
     let by_client = CancelOrder::new(symbol.clone())
       .with_orig_client_order_id(ClientOrderId::from_static("client-77"));
     assert!(!by_client.encode(&SerdeJson).unwrap().idempotent());
@@ -693,10 +693,10 @@ mod serde_tests {
   }
 
   #[test]
-  fn spot_cancel_retry_safety_depends_on_identifier() {
+  fn spot_cancel_is_not_retry_safe_for_either_identifier() {
     let symbol = Symbol::from("BTCUSDT");
     let by_id = CancelSpotOrder::new(symbol.clone()).with_order_id(OrderId::new(77));
-    assert!(by_id.encode(&SerdeJson).unwrap().idempotent());
+    assert!(!by_id.encode(&SerdeJson).unwrap().idempotent());
     let by_client = CancelSpotOrder::new(symbol.clone())
       .with_orig_client_order_id(ClientOrderId::from_static("client-77"));
     assert!(!by_client.encode(&SerdeJson).unwrap().idempotent());
@@ -704,6 +704,67 @@ mod serde_tests {
       .with_order_id(OrderId::new(77))
       .with_orig_client_order_id(ClientOrderId::from_static("client-77"));
     assert!(!both.encode(&SerdeJson).unwrap().idempotent());
+  }
+
+  #[test]
+  fn futures_wallet_transfer_and_listen_key_mutations_are_not_retry_safe() {
+    let transfer = WalletTransfer::new(WalletTransferRequest::new(
+      Decimal::TEN,
+      Asset::from("USDT"),
+      ClientTranId::try_new_wallet("tx-1").unwrap(),
+      WalletTransferKind::FutureSpot,
+    ))
+    .encode(&SerdeJson)
+    .unwrap();
+    assert_eq!(transfer.weight(), 50);
+    assert!(!transfer.idempotent());
+    assert!(!CreateListenKey.encode(&SerdeJson).unwrap().idempotent());
+    assert!(!KeepaliveListenKey.encode(&SerdeJson).unwrap().idempotent());
+    assert!(!CloseListenKey.encode(&SerdeJson).unwrap().idempotent());
+  }
+
+  #[test]
+  fn futures_trade_margin_asset_remains_optional() {
+    use crate::http::futures::GetUserTrades;
+    use astercurl_types::TradeId;
+
+    let op = GetUserTrades::new(Symbol::from("BTCUSDT"));
+    let result = op.decode(200, br#"[{"buyer":false,"commission":"-0.07819010","commissionAsset":"USDT","id":698759,"maker":false,"orderId":25851813,"price":"7819.01","qty":"0.002","quoteQty":"15.63802","realizedPnl":"-0.91539999","side":"SELL","positionSide":"SHORT","symbol":"BTCUSDT","time":1569514978020}]"#, &SerdeJson).unwrap();
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].id(), TradeId::new(698_759));
+    assert!(result[0].margin_asset().is_none());
+    assert_eq!(result[0].commission().to_string(), "-0.07819010");
+
+    let present = op.decode(200, br#"[{"buyer":false,"commission":"-0.07819010","commissionAsset":"USDT","id":698759,"maker":false,"orderId":25851813,"price":"7819.01","qty":"0.002","quoteQty":"15.63802","realizedPnl":"-0.91539999","side":"SELL","positionSide":"SHORT","symbol":"BTCUSDT","time":1569514978020,"marginAsset":"USDT"}]"#, &SerdeJson).unwrap();
+    assert_eq!(
+      present[0]
+        .margin_asset()
+        .as_ref()
+        .map(|asset| asset.as_str()),
+      Some("USDT")
+    );
+  }
+
+  #[test]
+  fn leverage_brackets_decode_filtered_object_and_unfiltered_list() {
+    let object = br#"{"symbol":"ETHUSDT","brackets":[{"bracket":1,"initialLeverage":75,"notionalCap":10000,"notionalFloor":0,"maintMarginRatio":0.0065,"cum":0}]}"#;
+    let list = br#"[{"symbol":"ETHUSDT","brackets":[{"bracket":1,"initialLeverage":75,"notionalCap":10000,"notionalFloor":0,"maintMarginRatio":0.0065,"cum":0}]}]"#;
+    let filtered = GetLeverageBrackets::new().with_symbol(Symbol::from("ETHUSDT"));
+    let unfiltered = GetLeverageBrackets::new();
+    for brackets in [
+      filtered.decode(200, object, &SerdeJson).unwrap(),
+      unfiltered.decode(200, list, &SerdeJson).unwrap(),
+    ] {
+      assert_eq!(brackets.len(), 1);
+      assert_eq!(brackets[0].symbol(), &Symbol::from("ETHUSDT"));
+      assert_eq!(brackets[0].brackets()[0].bracket(), 1);
+      assert_eq!(brackets[0].brackets()[0].initial_leverage(), 75);
+      assert_eq!(
+        brackets[0].brackets()[0].maint_margin_ratio().to_string(),
+        "0.0065"
+      );
+    }
+    assert!(unfiltered.decode(200, object, &SerdeJson).is_err());
   }
 
   fn two_batch_orders() -> PlaceBatchOrders {
@@ -1095,6 +1156,7 @@ mod serde_tests {
     )
     .encode(&codec)
     .unwrap();
+    assert!(!guarded.idempotent());
     assert_eq!(
       guarded.path_and_query(),
       "/fapi/v3/guardedCancelOrder?symbol=BTCUSDT&orderId=77"
@@ -2783,19 +2845,19 @@ mod serde_tests {
       Decimal::TEN,
     ));
     assert!(!non_idemp.encode(&codec).unwrap().idempotent());
-    let idemp = SubmitChainTransfer::new(
+    let transfer = SubmitChainTransfer::new(
       ChainTransferRequest::new(user.clone(), Asset::from("USDT"), Decimal::TEN)
         .with_client_tran_id(ClientTranId::try_new_wallet("tx-chain-1").unwrap()),
     );
-    let idemp_req = idemp.encode(&codec).unwrap();
-    assert!(idemp_req.idempotent());
+    let transfer_req = transfer.encode(&codec).unwrap();
+    assert!(!transfer_req.idempotent());
     assert!(
-      core::str::from_utf8(idemp_req.body().as_bytes())
+      core::str::from_utf8(transfer_req.body().as_bytes())
         .unwrap()
         .contains("clientTranId=tx-chain-1")
     );
     assert_eq!(
-      idemp
+      transfer
         .decode(200, br#"{"tranId":"7","status":"SUCCESS"}"#, &codec)
         .unwrap()
         .tran_id(),
@@ -2815,6 +2877,7 @@ mod serde_tests {
       ClientTranId::try_new_batch("batch_id_0123456789012345").unwrap(),
       ThinVec::from(vec![item]),
     ));
+    assert!(!batch_op.encode(&codec).unwrap().idempotent());
     assert_eq!(
       batch_op
         .decode(
