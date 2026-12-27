@@ -2858,9 +2858,9 @@ mod serde_tests {
     );
     assert_eq!(
       transfer
-        .decode(200, br#"{"tranId":"7","status":"SUCCESS"}"#, &codec)
+        .decode(200, br#"{"transferId":"7","status":"SUCCESS"}"#, &codec)
         .unwrap()
-        .tran_id(),
+        .transfer_id(),
       "7"
     );
 
@@ -2882,11 +2882,14 @@ mod serde_tests {
       batch_op
         .decode(
           200,
-          br#"{"clientTranId":"batch_id_0123456789012345","status":"SUCCESS","createTime":1,"items":[]}"#,
+          br#"{"clientTranId":"batch_id_0123456789012345","status":"I","totalCount":1,"items":[]}"#,
           &codec,
         )
         .unwrap()
-        .client_tran_id()
+        .receipt()
+        .client_tran_id
+        .as_ref()
+        .unwrap()
         .as_str(),
       "batch_id_0123456789012345"
     );
@@ -2903,18 +2906,19 @@ mod serde_tests {
         .contains("clientTranId=batch_id_0123456789012345")
     );
     assert!(bhist_req.path_and_query().contains("limit=10"));
-    assert!(bhist_op.decode(200, b"[]", &codec).unwrap().is_empty());
+    assert!(bhist_op.decode(200, br#"{"total":0,"rows":[]}"#, &codec).unwrap().rows.unwrap().is_empty());
 
-    assert!(GetMyStaking.decode(200, b"[]", &codec).unwrap().is_empty());
+    assert_eq!(GetMyStaking.decode(200, br#"{"stakeAmount":"1000.00"}"#, &codec).unwrap().stake_amount.unwrap().to_string(), "1000.00");
     assert_eq!(
       GetClaimableRewards.encode(&codec).unwrap().path_and_query(),
       "/aster-chain/v3/staking/claimableRewards"
     );
     assert!(
       GetClaimableRewards
-        .decode(200, b"[]", &codec)
+        .decode(200, br#"{"claimableAmount":"12.50"}"#, &codec)
         .unwrap()
-        .is_empty()
+        .claimable_amount
+        .is_some()
     );
   }
 

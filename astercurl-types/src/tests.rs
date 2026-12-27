@@ -757,7 +757,7 @@ mod alloc_tests {
     assert!(!OrderStatus::New.is_terminal());
     assert_eq!(IncomeType::from("BUILDER_FEE"), IncomeType::BuilderFee);
     assert_eq!(
-      BatchTransferStatus::from("PARTIAL_SUCCESS"),
+      BatchTransferStatus::from("M"),
       BatchTransferStatus::PartialSuccess
     );
 
@@ -1057,11 +1057,11 @@ mod alloc_tests {
     );
     check_open_enum(
       &[
-        ("PENDING", BatchTransferStatus::Pending),
-        ("PROCESSING", BatchTransferStatus::Processing),
-        ("SUCCESS", BatchTransferStatus::Success),
-        ("PARTIAL_SUCCESS", BatchTransferStatus::PartialSuccess),
-        ("FAILED", BatchTransferStatus::Failed),
+        ("I", BatchTransferStatus::Pending),
+        ("P", BatchTransferStatus::Processing),
+        ("S", BatchTransferStatus::Success),
+        ("M", BatchTransferStatus::PartialSuccess),
+        ("F", BatchTransferStatus::Failed),
       ],
       "UNKNOWN_BATCH",
     );
@@ -1812,19 +1812,20 @@ mod serde_tests {
     let bhist: BatchTransferHistory = serde_json::from_str(
       r#"{
         "clientTranId": "batch_id_0123456789012345",
-        "status": "SUCCESS",
+        "status": "M",
         "createTime": 1797007823000,
-        "items": [{"toAddress":"0x1234567890abcdef1234567890abcdef12345678","asset":"USDT","amount":"25.0","status":"SUCCESS","txHash":"0xdeadbeef"}]
+        "details": [{"toAddress":"0x1234567890abcdef1234567890abcdef12345678","asset":"USDT","amount":"25.0","status":"S","successAmount":"25.0","transferId":"7"}]
       }"#,
     )
     .unwrap();
-    assert_eq!(bhist.items()[0].tx_hash(), Some("0xdeadbeef"));
+    assert_eq!(bhist.details.as_ref().unwrap()[0].transfer_id.as_deref(), Some("7"));
+    assert_eq!(bhist.details.as_ref().unwrap()[0].success_amount.unwrap().to_string(), "25.0");
 
     let stake: StakingPosition = serde_json::from_str(
-      r#"{"poolId":"aster-pool-1","asset":"ASTER","stakedAmount":"100.0","claimableRewards":"2.5","status":"ACTIVE"}"#,
+      r#"{"validatorAddress":"0x1234567890abcdef1234567890abcdef12345678","stakeAmount":"100.0","status":"ACTIVE"}"#,
     )
     .unwrap();
-    assert_eq!(stake.staked_amount().to_string(), "100.0");
+    assert_eq!(stake.stake_amount.unwrap().to_string(), "100.0");
 
     let fee_est: WithdrawFeeEstimate = serde_json::from_str(
       r#"{"chainId":56,"asset":"USDT","gasPrice":20848000,"gasLimit":200000,"nativePrice":1590.13,"tokenPrice":0.99942,"gasCost":2.2E-4,"gasUsdValue":"0.75","fee":"0.5"}"#,
