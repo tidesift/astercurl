@@ -19,6 +19,9 @@ use crate::{
   network::EndpointHost,
 };
 
+#[cfg(test)]
+mod tests;
+
 fn encode_approve_agent_form(req: &ApproveAgentRequest) -> Result<EncodedBody, EncodeError> {
   if req.can_withdraw() && req.ip_whitelist().is_none_or(|s| s.trim().is_empty()) {
     return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
@@ -120,7 +123,7 @@ impl HttpOperation for RegisterAndApproveAgent {
       Utf8Bytes::from_static("/fapi/v3/registerAndApproveAgent"),
       body,
       AuthRequirement::MainWalletSigned,
-      1,
+      50,
       false,
     ))
   }

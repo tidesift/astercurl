@@ -1693,10 +1693,10 @@ mod serde_tests {
     assert_eq!(comm_row.builder_fee().to_string(), "0.045");
 
     let btrade: BuilderUserTrade = serde_json::from_str(
-      r#"{"userAddress":"0x1234567890abcdef1234567890abcdef12345678","symbol":"BTCUSDT","id":77,"orderId":424242,"side":"BUY","price":"95000.0","qty":"0.01","quoteQty":"950.0","realizedPnl":"0","marginAsset":"USDT","commission":"0.19","commissionAsset":"USDT","builderFee":"0.045","time":1797007823000,"positionSide":"BOTH","buyer":true,"maker":false}"#,
+      r#"{"userAddress":"0x1234567890abcdef1234567890abcdef12345678","symbol":"BTCUSDT","tradeId":77,"orderId":424242,"side":"BUY","price":"95000.0","qty":"0.01","baseAsset":"BTC","baseType":"CRYPTO","quoteAsset":"USDT","totalQuota":"950.0","realizedProfit":"0","marginAsset":"USDT","fee":"-0.19","feeAsset":"USDT","builderFee":"0.045","insertTime":1797007823000,"positionSide":"BOTH","activeBuy":true}"#,
     )
     .unwrap();
-    assert_eq!(btrade.id(), TradeId::new(77));
+    assert_eq!(btrade.trade_id(), TradeId::new(77));
 
     // Spot V3: nullable baseAssetAddress + NOTIONAL + PERCENT_PRICE_BY_SIDE filters.
     let spot_info: SpotExchangeInfo = serde_json::from_str(
