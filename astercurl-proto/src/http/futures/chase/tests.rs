@@ -2,7 +2,9 @@ use std::string::ToString;
 
 use astercurl_types::{
   ChaseOffsetType, ChaseQuantityUnit, Decimal, OrderSide, Symbol, Utf8Bytes,
-  rest::futures::{ChaseOrderRequest, QueryChaseRequest, StrategyId, UpdateChaseRequest},
+  rest::futures::{
+    ChaseOrderRequest, QueryChaseRequest, StrategyId, UpdateChaseRequest, UpdateChaseResponse,
+  },
 };
 
 use super::{PlaceChaseOrder, QueryChaseOrder, UpdateChaseOrder};
@@ -118,4 +120,60 @@ fn chase_placement_and_update_responses_keep_strategy_fields() {
   assert_eq!(failure.failure_code().get(), -1130);
   assert_eq!(failure.failure_reason(), Some("nothing to update"));
   assert!(failure.executed_qty().is_none());
+}
+
+fn decode_update(body: &[u8]) -> UpdateChaseResponse {
+  UpdateChaseOrder::new(
+    UpdateChaseRequest::new(Symbol::from("BTCUSDT"))
+      .with_strategy_id(StrategyId::new(12_345))
+      .with_quantity(Decimal::ONE)
+      .with_quantity_unit(ChaseQuantityUnit::Base),
+  )
+  .decode(200, body, &SerdeJson)
+  .unwrap()
+}
+
+#[test]
+fn timed_out_chase_update_is_unknown_regardless_of_failure_code() {
+  let reason = "chase modify result unknown, please query the order";
+  let first = decode_update(br#"{"strategyId":12345,"clientStrategyId":"my_chase_1","strategyType":"CHASE","strategyStatus":"WORKING","updateStatus":"FAIL","updateTime":1747728060000,"failureCode":-1130,"failureReason":"chase modify result unknown, please query the order"}"#);
+  let second = decode_update(br#"{"strategyId":12345,"clientStrategyId":"my_chase_1","strategyType":"CHASE","strategyStatus":"WORKING","updateStatus":"FAIL","updateTime":1747728060000,"failureCode":0,"failureReason":"chase modify result unknown, please query the order"}"#);
+  assert_eq!(first.failure_code().get(), -1130);
+  assert_eq!(second.failure_code().get(), 0);
+  for response in [first, second] {
+    assert_eq!(response.strategy_id(), StrategyId::new(12_345));
+    assert_eq!(response.failure_reason(), Some(reason));
+    assert!(response.is_execution_unknown());
+  }
+}
+
+#[test]
+fn previous_unknown_update_refuses_a_later_write() {
+  let response = decode_update(br#"{"strategyId":12345,"clientStrategyId":"my_chase_1","strategyType":"CHASE","strategyStatus":"WORKING","updateStatus":"FAIL","updateTime":1747728060000,"failureCode":-1130,"failureReason":"previous modify result unknown, please query the order and retry"}"#);
+  assert_eq!(response.update_status(), "FAIL");
+  assert_eq!(response.failure_code().get(), -1130);
+  assert_eq!(
+    response.failure_reason(),
+    Some("previous modify result unknown, please query the order and retry")
+  );
+  assert!(!response.is_execution_unknown());
+}
+
+#[test]
+fn chase_update_nothing_to_update_is_a_definite_refusal() {
+  let response = decode_update(br#"{"strategyId":12345,"clientStrategyId":"my_chase_1","strategyType":"CHASE","strategyStatus":"WORKING","updateStatus":"FAIL","updateTime":1747728060000,"failureCode":-1130,"failureReason":"nothing to update"}"#);
+  assert_eq!(response.update_status(), "FAIL");
+  assert_eq!(response.failure_code().get(), -1130);
+  assert_eq!(response.failure_reason(), Some("nothing to update"));
+  assert!(!response.is_execution_unknown());
+}
+
+#[test]
+fn successful_chase_update_is_not_unknown() {
+  let response = decode_update(br#"{"strategyId":12345,"clientStrategyId":"my_chase_1","strategyType":"CHASE","strategyStatus":"WORKING","updateStatus":"SUCCESS","updateTime":1747728060000,"failureCode":0,"quantity":"0.200","executedQty":"0.050"}"#);
+  assert_eq!(response.update_status(), "SUCCESS");
+  assert_eq!(response.failure_code().get(), 0);
+  assert_eq!(response.executed_qty().unwrap().to_string(), "0.050");
+  assert_eq!(response.failure_reason(), None);
+  assert!(!response.is_execution_unknown());
 }

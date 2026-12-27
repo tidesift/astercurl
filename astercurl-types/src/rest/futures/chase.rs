@@ -383,3 +383,12 @@ pub struct UpdateChaseResponse {
   )]
   current_qty: Option<Decimal>,
 }
+
+impl UpdateChaseResponse {
+  /// Returns whether the venue reports that this modification's outcome is unknown.
+  ///
+  /// Query the Chase with `query=true` before deciding whether to retry.
+  pub fn is_execution_unknown(&self) -> bool {
+    self.failure_reason() == Some("chase modify result unknown, please query the order")
+  }
+}
