@@ -237,6 +237,19 @@ impl WsSession {
     now_ms: u64,
     codec: &C,
   ) -> Result<(), WsProtocolError> {
+    self.on_connected_with_streams(now_ms, core::iter::empty(), codec)
+  }
+
+  /// Marks the transport connected with streams already selected by the connection URL.
+  ///
+  /// URL streams become desired and confirmed without a duplicate `SUBSCRIBE`; any other desired
+  /// streams are replayed. User-data listen keys are not public stream subscriptions.
+  pub fn on_connected_with_streams<C: JsonCodec>(
+    &mut self,
+    now_ms: u64,
+    url_streams: impl IntoIterator<Item = WsStreamName>,
+    codec: &C,
+  ) -> Result<(), WsProtocolError> {
     self.outbound.clear();
     self.connected = true;
     self.connected_at_ms = Some(now_ms);
@@ -249,8 +262,18 @@ impl WsSession {
     self.pending_unsubscribes.clear();
     self.events.push_back(WsEvent::Connected);
 
-    if !self.subscriptions.desired().is_empty() {
-      let replay: Vec<WsStreamName> = self.subscriptions.desired().to_vec();
+    for stream in url_streams {
+      self.subscriptions.add_desired(stream.clone());
+      self.subscriptions.mark_confirmed(stream);
+    }
+    let replay: Vec<WsStreamName> = self
+      .subscriptions
+      .desired()
+      .iter()
+      .filter(|stream| !self.subscriptions.is_confirmed(stream))
+      .cloned()
+      .collect();
+    if !replay.is_empty() {
       let id = self.alloc_id();
       let req = WsControlRequest::subscribe(id, replay.clone());
       self.enqueue_control(&req, codec)?;

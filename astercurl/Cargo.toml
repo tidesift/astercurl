@@ -13,7 +13,7 @@ categories = ["api-bindings", "network-programming", "no-std"]
 [features]
 default = ["std"]
 alloc = ["astercurl-types/alloc", "astercurl-proto/alloc"]
-std = ["astercurl-types/std", "astercurl-proto/std", "thiserror/std"]
+std = ["astercurl-types/std", "astercurl-proto/std", "thiserror/std", "dep:futures-timer"]
 serde = ["astercurl-types/serde", "astercurl-proto/serde"]
 strict-serde = [
   "serde",
@@ -29,6 +29,7 @@ tokio-tungstenite = ["transport", "tidecurl-transport?/tokio-tungstenite"]
 [dependencies]
 astercurl-proto.workspace = true
 astercurl-types.workspace = true
+futures-timer = { version = "3", default-features = false, optional = true }
 thiserror.workspace = true
 tidecurl-transport = { workspace = true, optional = true }
 vitrina.workspace = true
