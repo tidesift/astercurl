@@ -233,8 +233,9 @@ mod transport_tests {
   use std::{collections::VecDeque, sync::Mutex};
 
   use astercurl_proto::{
-    AgentCredentials, AgentSigner, EndpointOptions, HttpMethod, Network, SignatureHex,
-    SigningError, V3SignPayload, WsEvent,
+    AgentCredentials, AgentSigner, DepthApplyOutcome, EndpointOptions, HttpMethod, JsonCodec,
+    L2BookState, Network, SerdeJson, SignatureHex, SigningError, V3SignPayload, WsEvent,
+    WsOutbound, WsSession, WsSessionConfig,
     http::{
       chain::GetAccountPrivacy,
       futures::{CreateListenKey, GetServerTime, Ping},
@@ -242,8 +243,10 @@ mod transport_tests {
     },
   };
   use astercurl_types::{
-    AccountPrivacyStatus, Empty, ListenKey, NonceUs, NonceWindow, Symbol, TimestampMs,
-    ws::WsStreamName,
+    AccountPrivacyStatus, Decimal, Empty, ListenKey, NonceUs, NonceWindow, Symbol, TimestampMs,
+    UpdateId,
+    rest::futures::OrderBook,
+    ws::{WsDepthUpdate, WsStreamName},
   };
   use tidecurl_transport::{
     AsyncHttpTransport, AsyncWsConnector, AsyncWsTransport, BoxHttpFuture, BoxWsFuture,
@@ -436,6 +439,7 @@ mod transport_tests {
     sent: Vec<WsFrame>,
     inbound: VecDeque<Option<WsFrame>>,
     closed: bool,
+    fail_next_write: bool,
   }
 
   impl MockWs {
@@ -444,6 +448,7 @@ mod transport_tests {
         sent: Vec::new(),
         inbound: inbound.into(),
         closed: false,
+        fail_next_write: false,
       }
     }
   }
@@ -453,7 +458,11 @@ mod transport_tests {
 
     fn send_frame(&mut self, frame: WsFrame) -> Result<(), Self::Error> {
       self.sent.push(frame);
-      Ok(())
+      if core::mem::take(&mut self.fail_next_write) {
+        Err(MockErr("mock write failed"))
+      } else {
+        Ok(())
+      }
     }
 
     fn read_frame(&mut self, _timeout: Option<Duration>) -> Result<Option<WsFrame>, Self::Error> {
@@ -522,6 +531,215 @@ mod transport_tests {
     {
       let res = SyncWsConnector::connect(self, options);
       Box::pin(async move { res })
+    }
+  }
+
+  #[test]
+  fn decimal_json_rejects_excess_precision_and_preserves_scale() {
+    let codec = SerdeJson;
+    assert!(
+      codec
+        .decode_slice::<Decimal>(br#""0.00000000000000000000000000001""#)
+        .is_err()
+    );
+
+    let smallest: Decimal = codec
+      .decode_slice(br#""0.0000000000000000000000000001""#)
+      .unwrap();
+    assert_eq!(smallest, Decimal::from_scaled_u64(1, 28).unwrap());
+    assert_eq!(smallest.scale(), 28);
+
+    let scaled: Decimal = codec.decode_slice(br#""2.00""#).unwrap();
+    assert_eq!(scaled.scale(), 2);
+    let encoded = codec.encode_vec(&scaled).unwrap();
+    assert_eq!(encoded.as_slice(), br#""2.00""#);
+    let round_trip: Decimal = codec.decode_slice(&encoded).unwrap();
+    assert_eq!(round_trip, scaled);
+    assert_eq!(round_trip.scale(), 2);
+    assert!(codec.decode_slice::<Decimal>(b"2.00").is_err());
+  }
+
+  #[test]
+  fn l2_book_rejects_excess_precision_without_deleting_level() {
+    let codec = SerdeJson;
+    let snapshot: OrderBook = codec
+      .decode_slice(br#"{"lastUpdateId":100,"bids":[["100","2"]],"asks":[]}"#)
+      .unwrap();
+    let mut book = L2BookState::new(Symbol::from("BTCUSDT"));
+    book.apply_snapshot(&snapshot);
+
+    let update = codec.decode_slice::<WsDepthUpdate>(
+      br#"{"E":1,"s":"BTCUSDT","U":101,"u":101,"pu":100,"b":[["100","0.00000000000000000000000000001"]],"a":[]}"#,
+    );
+    if let Ok(delta) = &update {
+      assert_eq!(book.apply_futures_delta(delta), DepthApplyOutcome::Applied);
+    }
+    assert_eq!(
+      book.best_bid(),
+      Some((Decimal::from(100_u32), Decimal::from(2_u32)))
+    );
+    assert_eq!(book.last_update_id(), Some(UpdateId::new(100)));
+    assert!(update.is_err());
+
+    let zero: WsDepthUpdate = codec
+      .decode_slice(br#"{"E":1,"s":"BTCUSDT","U":101,"u":101,"pu":100,"b":[["100","0"]],"a":[]}"#)
+      .unwrap();
+    assert_eq!(book.apply_futures_delta(&zero), DepthApplyOutcome::Applied);
+    assert_eq!(book.best_bid(), None);
+    assert_eq!(book.last_update_id(), Some(UpdateId::new(101)));
+  }
+
+  fn queue_subscriptions(session: &mut WsSession) -> ([WsStreamName; 2], [u64; 2]) {
+    let streams = [
+      WsStreamName::book_ticker(&Symbol::from("BTCUSDT")),
+      WsStreamName::book_ticker(&Symbol::from("ETHUSDT")),
+    ];
+    let ids = [
+      session
+        .subscribe([streams[0].clone()], &SerdeJson)
+        .unwrap()
+        .unwrap(),
+      session
+        .subscribe([streams[1].clone()], &SerdeJson)
+        .unwrap()
+        .unwrap(),
+    ];
+    (streams, ids)
+  }
+
+  fn assert_disconnected_and_replay(
+    session: &mut WsSession,
+    streams: &[WsStreamName; 2],
+    stale_ids: [u64; 2],
+  ) {
+    assert!(!session.is_connected());
+    assert_eq!(session.desired_subscriptions(), streams.as_slice());
+    assert!(session.confirmed_subscriptions().is_empty());
+
+    session.on_connected(10, &SerdeJson).unwrap();
+    let outbound = session.poll_outbound().expect("expected replay");
+    let WsOutbound::SendText(text) = outbound else {
+      panic!("expected replay text frame, got {outbound:?}");
+    };
+    let replay: serde_json::Value = SerdeJson.decode_slice(text.as_str().as_bytes()).unwrap();
+    assert_eq!(replay["method"], "SUBSCRIBE");
+    assert_eq!(
+      replay["params"],
+      serde_json::json!([streams[0].as_str(), streams[1].as_str()])
+    );
+    assert!(session.poll_outbound().is_none());
+
+    let replay_id = replay["id"].as_u64().unwrap();
+    assert!(!stale_ids.contains(&replay_id));
+    for id in stale_ids {
+      session
+        .on_text(&format!(r#"{{"result":null,"id":{id}}}"#), 11, &SerdeJson)
+        .unwrap();
+    }
+    assert!(session.confirmed_subscriptions().is_empty());
+    session
+      .on_text(
+        &format!(r#"{{"result":null,"id":{replay_id}}}"#),
+        12,
+        &SerdeJson,
+      )
+      .unwrap();
+    assert_eq!(session.confirmed_subscriptions(), streams.as_slice());
+  }
+
+  #[test]
+  fn sync_ws_write_failure_discards_queued_controls() {
+    let connector = MockWsConnector::new(vec![]);
+    let mut client =
+      SyncWsClient::connect(&connector, &WsClientOptions::futures_mainnet()).unwrap();
+    let (streams, ids) = queue_subscriptions(client.session_mut());
+    client.transport_mut().fail_next_write = true;
+    assert!(client.flush_outbound().unwrap_err().is_transport());
+    let _ = client.flush_outbound();
+    assert_eq!(client.transport().sent.len(), 1);
+    assert!(matches!(client.transport().sent[0], WsFrame::Text(_)));
+    assert_disconnected_and_replay(client.session_mut(), &streams, ids);
+  }
+
+  #[test]
+  fn async_ws_write_failure_discards_queued_controls() {
+    let connector = MockWsConnector::new(vec![]);
+    let mut client = block_on(AsyncWsClient::connect(
+      &connector,
+      &WsClientOptions::futures_mainnet(),
+    ))
+    .unwrap();
+    let (streams, ids) = queue_subscriptions(client.session_mut());
+    client.transport_mut().fail_next_write = true;
+    assert!(
+      block_on(client.flush_outbound())
+        .unwrap_err()
+        .is_transport()
+    );
+    let _ = block_on(client.flush_outbound());
+    assert_eq!(client.transport().sent.len(), 1);
+    assert!(matches!(client.transport().sent[0], WsFrame::Text(_)));
+    assert_disconnected_and_replay(client.session_mut(), &streams, ids);
+  }
+
+  #[test]
+  fn disconnect_discards_queued_controls_before_replay() {
+    let mut session = WsSession::new(WsSessionConfig::new());
+    session.on_connected(0, &SerdeJson).unwrap();
+    let (streams, ids) = queue_subscriptions(&mut session);
+    session.on_disconnected();
+    assert!(session.poll_outbound().is_none());
+    assert_disconnected_and_replay(&mut session, &streams, ids);
+  }
+
+  #[test]
+  fn sync_ws_ping_and_pong_write_failures_discard_queued_controls() {
+    for ping in [true, false] {
+      let connector = MockWsConnector::new(vec![]);
+      let mut client =
+        SyncWsClient::connect(&connector, &WsClientOptions::futures_mainnet()).unwrap();
+      let failed_frame = if ping {
+        client.session_mut().tick(20_000);
+        WsFrame::Ping(vec![])
+      } else {
+        client.session_mut().on_ping(vec![7], 1);
+        WsFrame::Pong(vec![7])
+      };
+      let (streams, ids) = queue_subscriptions(client.session_mut());
+      client.transport_mut().fail_next_write = true;
+      assert!(client.flush_outbound().unwrap_err().is_transport());
+      let _ = client.flush_outbound();
+      assert_eq!(client.transport().sent.as_slice(), &[failed_frame]);
+      assert_disconnected_and_replay(client.session_mut(), &streams, ids);
+    }
+  }
+
+  #[test]
+  fn async_ws_ping_and_pong_write_failures_discard_queued_controls() {
+    for ping in [true, false] {
+      let connector = MockWsConnector::new(vec![]);
+      let mut client = block_on(AsyncWsClient::connect(
+        &connector,
+        &WsClientOptions::futures_mainnet(),
+      ))
+      .unwrap();
+      let failed_frame = if ping {
+        client.session_mut().tick(20_000);
+        WsFrame::Ping(vec![])
+      } else {
+        client.session_mut().on_ping(vec![7], 1);
+        WsFrame::Pong(vec![7])
+      };
+      let (streams, ids) = queue_subscriptions(client.session_mut());
+      client.transport_mut().fail_next_write = true;
+      assert!(
+        block_on(client.flush_outbound())
+          .unwrap_err()
+          .is_transport()
+      );
+      let _ = block_on(client.flush_outbound());
+      assert_eq!(client.transport().sent.as_slice(), &[failed_frame]);
+      assert_disconnected_and_replay(client.session_mut(), &streams, ids);
     }
   }
 
