@@ -219,7 +219,22 @@ impl Sub for Decimal {
 
 #[cfg(feature = "serde")]
 const _: () = {
+  use serde::de::{Error, Visitor};
   use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+  struct DecimalVisitor;
+
+  impl Visitor<'_> for DecimalVisitor {
+    type Value = Decimal;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+      formatter.write_str("a base-10 decimal string")
+    }
+
+    fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
+      Decimal::from_str_exact(value).map_err(E::custom)
+    }
+  }
 
   impl Serialize for Decimal {
     #[inline]
@@ -237,7 +252,7 @@ const _: () = {
     where
       D: Deserializer<'de>,
     {
-      rust_decimal::serde::str::deserialize(deserializer).map(Self)
+      deserializer.deserialize_str(DecimalVisitor)
     }
   }
 };

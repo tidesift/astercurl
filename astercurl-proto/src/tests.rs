@@ -1283,7 +1283,7 @@ mod serde_tests {
         .encode(&codec)
         .unwrap()
         .path_and_query(),
-      "/fapi/v3/builder/approvedUserList?page=1&pageSize=50"
+      "/fapi/v3/builder/approvedUserList?page=1&limit=50"
     );
     assert_eq!(
       GetBuilderCommissions::new()
@@ -2430,7 +2430,7 @@ mod serde_tests {
         .encode(&codec)
         .unwrap()
         .path_and_query()
-        .contains("pageSize=50")
+        .contains("limit=50")
     );
     assert_eq!(bcomm.decode(200, empty_page, &codec).unwrap().total(), 0);
 
@@ -2445,7 +2445,7 @@ mod serde_tests {
         .encode(&codec)
         .unwrap()
         .path_and_query()
-        .contains("pageSize=50")
+        .contains("limit=50")
     );
     assert_eq!(btrades.decode(200, empty_page, &codec).unwrap().total(), 0);
 
@@ -2627,7 +2627,7 @@ mod serde_tests {
       "stopPrice=1",
       "icebergQty=5",
       "newOrderRespType=FULL",
-      "stpMode=EXPIRE_TAKER",
+      "selfTradingProtectionMode=2",
       "feeRate=0.005",
       "nonceWindow=5000",
     ] {

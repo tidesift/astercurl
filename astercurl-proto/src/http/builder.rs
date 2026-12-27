@@ -253,7 +253,7 @@ impl HttpOperation for GetApprovedBuilderUsers {
       q.push_u64("page", u64::from(page));
     }
     if let Some(page_size) = self.page_size {
-      q.push_u64("pageSize", u64::from(page_size));
+      q.push_u64("limit", u64::from(page_size));
     }
     Ok(EncodedRequest::new(
       EndpointHost::FuturesRest,
@@ -319,7 +319,7 @@ impl HttpOperation for GetBuilderCommissions {
       q.push_u64("page", u64::from(page));
     }
     if let Some(page_size) = self.page_size {
-      q.push_u64("pageSize", u64::from(page_size));
+      q.push_u64("limit", u64::from(page_size));
     }
     Ok(EncodedRequest::new(
       EndpointHost::FuturesRest,
@@ -385,7 +385,7 @@ impl HttpOperation for GetBuilderUserTrades {
       q.push_u64("page", u64::from(page));
     }
     if let Some(page_size) = self.page_size {
-      q.push_u64("pageSize", u64::from(page_size));
+      q.push_u64("limit", u64::from(page_size));
     }
     Ok(EncodedRequest::new(
       EndpointHost::FuturesRest,

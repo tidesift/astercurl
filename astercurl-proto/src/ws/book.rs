@@ -15,6 +15,9 @@ pub enum DepthApplyOutcome {
   Applied,
   /// Delta preceded or duplicated the current snapshot/book sequence and was safely ignored.
   IgnoredStale,
+  /// Delta names a different symbol and was ignored without changing the book.
+  #[view(skip(is))]
+  IgnoredSymbol,
   /// Sequence discontinuity detected; caller must reset and re-fetch a fresh REST depth snapshot.
   SequenceGap {
     /// Expected predecessor update ID (`prev.u`).
@@ -80,8 +83,14 @@ impl L2BookState {
     self.synced_first_delta = false;
   }
 
-  /// Replaces the local book with a REST `GET /fapi/v3/depth` or `GET /api/v3/depth` snapshot.
+  /// Replaces the local book with a REST depth snapshot, ignoring a mismatched labeled symbol.
   pub fn apply_snapshot(&mut self, snapshot: &OrderBook) {
+    if snapshot
+      .symbol()
+      .is_some_and(|symbol| !symbol.as_str().eq_ignore_ascii_case(self.symbol.as_str()))
+    {
+      return;
+    }
     self.book.replace_snapshot(
       snapshot.bids().iter().map(|&[price, qty]| (price, qty)),
       snapshot.asks().iter().map(|&[price, qty]| (price, qty)),
@@ -102,6 +111,13 @@ impl L2BookState {
   ///
   /// On a sequence gap, the book is cleared and reset so stale liquidity can never be served.
   pub fn apply_futures_delta(&mut self, delta: &WsDepthUpdate) -> DepthApplyOutcome {
+    if !delta
+      .symbol()
+      .as_str()
+      .eq_ignore_ascii_case(self.symbol.as_str())
+    {
+      return DepthApplyOutcome::IgnoredSymbol;
+    }
     let Some(prev) = self.last_update_id else {
       return DepthApplyOutcome::AwaitingSnapshot;
     };
@@ -147,6 +163,13 @@ impl L2BookState {
   /// `pu <= last_update_id < u`, and subsequent deltas chain via `pu == prev.u`. Feeds that omit
   /// `pu` fall back to contiguous `U == prev.u + 1` chaining.
   pub fn apply_spot_delta(&mut self, delta: &WsDepthUpdate) -> DepthApplyOutcome {
+    if !delta
+      .symbol()
+      .as_str()
+      .eq_ignore_ascii_case(self.symbol.as_str())
+    {
+      return DepthApplyOutcome::IgnoredSymbol;
+    }
     let Some(prev) = self.last_update_id else {
       return DepthApplyOutcome::AwaitingSnapshot;
     };

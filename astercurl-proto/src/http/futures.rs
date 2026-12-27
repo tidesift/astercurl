@@ -1154,7 +1154,13 @@ impl HttpOperation for PlaceBatchOrders {
     body: &[u8],
     codec: &C,
   ) -> Result<Self::Response, DecodeError> {
-    decode_aster_response(status, body, codec)
+    let results: ThinVec<BatchOrderResult> = decode_aster_response(status, body, codec)?;
+    if results.len() != self.orders.len() {
+      return Err(DecodeError::Json(JsonError::new(
+        "batch order response count does not match request",
+      )));
+    }
+    Ok(results)
   }
 }
 
@@ -1309,7 +1315,7 @@ impl HttpOperation for CancelOrder {
       EncodedBody::Empty,
       AuthRequirement::AgentSigned,
       1,
-      true,
+      self.orig_client_order_id.is_none(),
     ))
   }
 
@@ -1394,7 +1400,7 @@ impl HttpOperation for CancelAllOpenOrders {
       EncodedBody::Empty,
       AuthRequirement::AgentSigned,
       1,
-      true,
+      false,
     ))
   }
 
@@ -1404,7 +1410,14 @@ impl HttpOperation for CancelAllOpenOrders {
     body: &[u8],
     codec: &C,
   ) -> Result<Self::Response, DecodeError> {
-    decode_aster_response(status, body, codec)
+    let ack: StatusAck = decode_aster_response(status, body, codec)?;
+    if ack.code.get() < 0 {
+      return Err(DecodeError::Api(ApiErrorResponse::new(
+        status,
+        ApiError::new(ack.code, ack.msg),
+      )));
+    }
+    Ok(ack)
   }
 }
 

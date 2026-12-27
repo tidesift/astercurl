@@ -7,7 +7,7 @@ use std::{
 };
 
 use astercurl_types::{
-  ApiError, ThinVec, Utf8Bytes,
+  ApiError, ErrorCode, ThinVec, Utf8Bytes,
   ws::{
     WsCombinedEnvelope, WsControlRequest, WsControlResponse, WsListenKeyExpired, WsMarketEvent,
     WsStreamName, WsUserEvent,
@@ -237,6 +237,7 @@ impl WsSession {
     now_ms: u64,
     codec: &C,
   ) -> Result<(), WsProtocolError> {
+    self.outbound.clear();
     self.connected = true;
     self.connected_at_ms = Some(now_ms);
     if self.has_listen_key {
@@ -260,6 +261,7 @@ impl WsSession {
 
   /// Notifies the session that the WebSocket transport closed.
   pub fn on_disconnected(&mut self) {
+    self.outbound.clear();
     self.connected = false;
     self.connected_at_ms = None;
     self.subscriptions.on_disconnected();
@@ -415,6 +417,20 @@ impl WsSession {
       return Ok(());
     }
 
+    #[derive(serde::Deserialize)]
+    #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+    struct FlatError {
+      #[serde(default)]
+      id: Option<u64>,
+      code: ErrorCode,
+      msg: Utf8Bytes,
+    }
+
+    if let Ok(error) = codec.decode_slice::<FlatError>(trimmed) {
+      self.handle_server_error(error.id, ApiError::new(error.code, error.msg));
+      return Ok(());
+    }
+
     match codec.decode_slice::<WsControlResponse>(trimmed) {
       Ok(resp) if resp.result().is_some() || resp.error().is_some() => {
         self.handle_control_response(resp);
@@ -429,14 +445,7 @@ impl WsSession {
 
   fn handle_control_response(&mut self, resp: WsControlResponse) {
     if let Some(error) = resp.error() {
-      if let Some(id) = resp.id() {
-        self.pending_subscribes.remove(&id);
-        self.pending_unsubscribes.remove(&id);
-      }
-      self.events.push_back(WsEvent::ServerError {
-        id: resp.id(),
-        error: error.clone(),
-      });
+      self.handle_server_error(resp.id(), error.clone());
       return;
     }
 
@@ -451,5 +460,13 @@ impl WsSession {
       self.pending_unsubscribes.remove(&id);
     }
     self.events.push_back(WsEvent::ControlAck(resp));
+  }
+
+  fn handle_server_error(&mut self, id: Option<u64>, error: ApiError) {
+    if let Some(id) = id {
+      self.pending_subscribes.remove(&id);
+      self.pending_unsubscribes.remove(&id);
+    }
+    self.events.push_back(WsEvent::ServerError { id, error });
   }
 }

@@ -1469,8 +1469,12 @@ pub struct OrderResponse {
   client_order_id: ClientOrderId,
   /// Limit price (`"0"` for market orders).
   price: Decimal,
-  /// Volume-weighted average fill price.
-  avg_price: Decimal,
+  /// Volume-weighted average fill price, when supplied by the endpoint.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  avg_price: Option<Decimal>,
   /// Original requested order quantity.
   orig_qty: Decimal,
   /// Cumulative executed base quantity.
@@ -1490,8 +1494,12 @@ pub struct OrderResponse {
   order_type: OrderType,
   /// Whether the order is reduce-only.
   reduce_only: bool,
-  /// Whether this is a close-position trigger order.
-  close_position: bool,
+  /// Whether this is a close-position trigger order, when supplied by the endpoint.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  close_position: Option<bool>,
   /// Order direction (`BUY` or `SELL`).
   side: OrderSide,
   /// Position side (`BOTH`, `LONG`, or `SHORT`).

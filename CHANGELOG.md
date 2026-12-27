@@ -11,6 +11,8 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ### Changed
 
+- **Breaking:** `OrderResponse::avg_price` and `OrderResponse::close_position` now return `Option` to preserve fields omitted by the exchange.
+- **Breaking:** `DepthApplyOutcome::IgnoredSymbol` reports depth updates for another symbol.
 - **Breaking:** `SyncHttpClient` and `AsyncHttpClient` `execute`, `execute_with_codec`, `execute_signed`, and `execute_signed_with_codec` now decode through `RawHttpResponse::decode_with` and return `http::Response<Op::Response>` (call `.into_body()` for the decoded value), preserving HTTP status, version, and headers on success.
 - **Breaking:** `HttpClientError::Decode` now holds `FailedResponse<DecodeError>` (re-exported at `astercurl::FailedResponse`, `astercurl::http::FailedResponse`, and `astercurl::transport::FailedResponse`) instead of a bare `DecodeError`, preserving the full `RawHttpResponse` on decode failure.
 - **Breaking:** `astercurl::http::parse_response_headers` now accepts `&http::HeaderMap` instead of `&RawHttpResponse`, allowing callers to parse `X-MBX-*` and `Retry-After` headers from both successful `http::Response` and failed `FailedResponse` responses.
@@ -19,6 +21,9 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ### Fixed
 
+- Reject decimal precision that cannot be represented exactly, and discard queued WebSocket actions when a connection fails or reconnects.
+- Align MMP operations, Spot self-trade prevention, builder pagination, cancellation retry safety and status decoding, and batch-order response counts with their wire contracts.
+- Report flat WebSocket control errors and ignore depth updates and labeled snapshots for other symbols.
 - Align Futures V3 and Spot V3 public wire models with live Mainnet and Testnet responses under `strict-serde`: add `FuturesAsset::asset_type`, `FuturesSymbol::margin_mode_restriction`, `PercentPriceFilter::lt_multiplier_up` / `lt_multiplier_down`, integer-or-string `symbolType` / `tradingMode`, `OrderBook::symbol`, `PublicTrade::base_qty`, `PriceTicker::price_type`, `MaxNotionalFilter` (`SpotSymbolFilter::MaxNotional`), `MinNotionalFilter` `minNotional` alias, `PercentPriceBySideFilter::multiplier_decimal`, `SpotSymbol::symbol_type`, and `WithdrawFeeEstimate` gas/price fields (`gasLimit`, `gasPrice`, `nativePrice`, `tokenPrice`); map `IndexReferences::constituents` to wire `"references"` and `AssetLogo::asset` to wire `"assetCode"`.
 - Update `L2BookState::apply_futures_delta` and `L2BookState::apply_spot_delta` to bridge REST snapshots via `pu <= lastUpdateId < u` under global update IDs and chain Spot V3 depth deltas via `pu == prev.u` when `pu` is present.
 
