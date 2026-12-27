@@ -502,6 +502,7 @@ mod serde_tests {
   #[test]
   fn set_mmp_accepts_true_and_rejects_false() {
     let op = SetMmpConfig::new(MmpConfig::new(Symbol::from("BTCUSDT"), 5_000, 10_000));
+    assert!(!op.encode(&SerdeJson).unwrap().idempotent());
     assert_eq!(op.decode(200, b"true", &SerdeJson).unwrap(), Empty);
     assert!(op.decode(200, b"false", &SerdeJson).is_err());
     assert_eq!(op.decode(200, b"{}", &SerdeJson).unwrap(), Empty);
@@ -521,12 +522,16 @@ mod serde_tests {
     let config = op
       .decode(
         200,
-        br#"[{"symbol":"BTCUSDT","windowTimeInMilliseconds":5000,"frozenTimeInMilliseconds":10000}]"#,
+        br#"[{"symbol":"BTCUSDT","windowTimeInMilliseconds":5000,"frozenTimeInMilliseconds":10000,"qtyLimit":10,"valueLimit":200000000,"deltaLimit":100000000}]"#,
         &SerdeJson,
       )
       .unwrap();
     assert_eq!(config.symbol(), &Symbol::from("BTCUSDT"));
     assert_eq!(config.window_time_in_milliseconds(), 5_000);
+    assert_eq!(config.frozen_time_in_milliseconds(), 10_000);
+    assert_eq!(config.qty_limit(), Some(Decimal::TEN));
+    assert_eq!(config.value_limit(), Some(Decimal::from(200_000_000_u64)));
+    assert_eq!(config.delta_limit(), Some(Decimal::from(100_000_000_u64)));
   }
 
   #[test]

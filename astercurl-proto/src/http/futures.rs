@@ -2157,7 +2157,7 @@ impl HttpOperation for SetMmpConfig {
       EncodedBody::FormUrlEncoded(q.into_query().into_bytes()),
       AuthRequirement::AgentSigned,
       1,
-      true,
+      false,
     ))
   }
 
