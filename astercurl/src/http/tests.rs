@@ -2,9 +2,13 @@ use std::sync::Mutex;
 
 use astercurl_proto::{
   AuthRequirement, EncodeError, EncodedBody, EncodedRequest, EndpointHost, HttpMethod,
-  HttpOperation, JsonCodec, Network, http::decode_aster_empty,
+  HttpOperation, JsonCodec, Network,
+  http::{chain::SubmitBatchTransfer, decode_aster_empty},
 };
-use astercurl_types::{Empty, Utf8Bytes};
+use astercurl_types::{
+  Asset, ClientTranId, Decimal, Empty, ThinVec, Utf8Bytes, WalletAddress,
+  rest::chain::{BatchTransferItem, BatchTransferRequest},
+};
 use tidecurl_transport::{
   AsyncHttpTransport, BoxHttpFuture, RawHttpRequest, RawHttpResponse, SyncHttpTransport,
   http_types::{HeaderMap, HeaderValue, StatusCode, Version},
@@ -241,4 +245,34 @@ async fn async_disposition_tracks_dispatch_and_retains_answers() {
     Empty
   );
   assert_eq!(client.transport().calls(), 1);
+}
+
+fn invalid_batch() -> SubmitBatchTransfer {
+  let item = BatchTransferItem::new(
+    WalletAddress::from("0x1111111111111111111111111111111111111111"),
+    Asset::from("USDT"),
+    Decimal::from_str_exact("1.000000001").unwrap(),
+  );
+  SubmitBatchTransfer::new(BatchTransferRequest::new(
+    ClientTranId::try_new_batch("batch-20261026-000000001").unwrap(),
+    ThinVec::from(vec![item]),
+  ))
+}
+
+#[test]
+fn invalid_chain_batch_does_not_reach_sync_transport() {
+  let client = SyncHttpClient::official(Network::Mainnet, MockTransport::new(Err(LostResponse)));
+  let error = client.execute(&invalid_batch()).unwrap_err();
+  assert!(matches!(error, HttpClientError::Encode(_)));
+  assert_eq!(error.disposition(), ExecutionDisposition::NotSent);
+  assert_eq!(client.transport().calls(), 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn invalid_chain_batch_does_not_reach_async_transport() {
+  let client = AsyncHttpClient::official(Network::Mainnet, MockTransport::new(Err(LostResponse)));
+  let error = client.execute(&invalid_batch()).await.unwrap_err();
+  assert!(matches!(error, HttpClientError::Encode(_)));
+  assert_eq!(error.disposition(), ExecutionDisposition::NotSent);
+  assert_eq!(client.transport().calls(), 0);
 }

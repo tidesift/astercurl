@@ -68,7 +68,7 @@ pub struct ChainTransferRequest {
   asset: Asset,
   /// Transfer amount.
   amount: Decimal,
-  /// Optional idempotent client transfer identifier.
+  /// Optional client transfer identifier.
   #[view(option, default(value = None))]
   #[cfg_attr(
     feature = "serde",
@@ -79,7 +79,11 @@ pub struct ChainTransferRequest {
 
 /// Single recipient leg inside [`BatchTransferRequest`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
-#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+#[view(
+  new(const, attrs(inline)),
+  with(attrs(inline)),
+  get(const, attrs(inline))
+)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
@@ -90,6 +94,13 @@ pub struct BatchTransferItem {
   asset: Asset,
   /// Transfer amount for this recipient.
   amount: Decimal,
+  /// Optional chain ID of the asset to transfer.
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  transfer_chain_id: Option<ChainId>,
 }
 
 /// Multi-recipient L1 batch transfer request for `POST /aster-chain/v3/batch-transfer`.
@@ -105,46 +116,217 @@ pub struct BatchTransferRequest {
   client_tran_id: ClientTranId,
   /// Recipient transfer legs (`1..=10` items).
   #[view(get(const = false))]
+  #[cfg_attr(feature = "serde", serde(rename = "items"))]
   transfers: ThinVec<BatchTransferItem>,
 }
 
 impl BatchTransferRequest {
-  /// Returns `true` if `client_tran_id` satisfies the 20..=64 char length rule and `transfers`
-  /// contains `1..=MAX_BATCH_TRANSFER_ITEMS` items.
+  /// Checks the batch ID, item count, recipient format, amounts, and duplicate recipient/asset pairs.
   #[inline]
   pub fn is_valid(&self) -> bool {
     !self.transfers.is_empty()
       && self.transfers.len() <= MAX_BATCH_TRANSFER_ITEMS
       && ClientTranId::is_valid_batch_str(self.client_tran_id.as_str())
+      && self.transfers.iter().enumerate().all(|(index, item)| {
+        item.to_address.is_evm()
+          && !item.asset.as_str().is_empty()
+          && item.amount.is_positive()
+          && item.amount.scale() <= 8
+          && !self.transfers[..index].iter().any(|other| {
+            item
+              .to_address
+              .as_str()
+              .eq_ignore_ascii_case(other.to_address.as_str())
+              && item
+                .asset
+                .as_str()
+                .eq_ignore_ascii_case(other.asset.as_str())
+          })
+      })
   }
 }
 
-/// Settled recipient leg inside [`BatchTransferHistory`].
+/// A single-transfer acknowledgement.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct ChainTransferReceipt {
+  /// Exchange-assigned transfer ID.
+  #[view(get(const = false))]
+  pub transfer_id: Utf8Bytes,
+  /// Transferred asset, if present.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub asset: Option<Asset>,
+  /// Transfer amount, if present.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub amount: Option<Decimal>,
+  /// Destination address, if present.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub to_address: Option<WalletAddress>,
+  /// Exchange timestamp, if present.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub timestamp: Option<TimestampMs>,
+  /// Exchange status, if present.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  #[view(get(const = false))]
+  pub status: Option<Utf8Bytes>,
+}
+
+/// One item in an asynchronous batch acknowledgement.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct BatchTransferReceiptItem {
+  /// Destination address, if present.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub to_address: Option<WalletAddress>,
+  /// Asset ticker, if present.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub asset: Option<Asset>,
+  /// Exchange-assigned transfer ID, if present.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  #[view(get(const = false))]
+  pub transfer_id: Option<Utf8Bytes>,
+}
+
+/// Asynchronous batch acknowledgement; it does not establish settlement.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct BatchTransferReceipt {
+  /// Client-assigned batch ID, if present.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub client_tran_id: Option<ClientTranId>,
+  /// Batch status, if present.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub status: Option<BatchTransferStatus>,
+  /// Number of items reported by the exchange, if present.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub total_count: Option<u32>,
+  /// Item acknowledgements, if present.
+  #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub items: Option<ThinVec<BatchTransferReceiptItem>>,
+}
+
+/// One item and its settlement details in batch history.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct BatchTransferHistoryItem {
-  /// Recipient wallet address.
-  to_address: WalletAddress,
-  /// Asset ticker transferred.
-  asset: Asset,
-  /// Transferred amount.
-  amount: Decimal,
-  /// Per-leg settlement status.
-  status: BatchTransferStatus,
-  /// Optional Aster Chain transaction hash.
-  #[view(get(const = false))]
+  /// Exchange-assigned transfer ID.
   #[cfg_attr(
     feature = "serde",
-    serde(
-      default,
-      skip_serializing_if = "Option::is_none",
-      with = "crate::utils::serde::empty_str_as_none"
-    )
+    serde(default, skip_serializing_if = "Option::is_none")
   )]
-  tx_hash: Option<Utf8Bytes>,
+  #[view(get(const = false))]
+  pub transfer_id: Option<Utf8Bytes>,
+  /// Recipient address.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub to_address: Option<WalletAddress>,
+  /// Transferred asset.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub asset: Option<Asset>,
+  /// Requested transfer amount.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub amount: Option<Decimal>,
+  /// Asset chain ID.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub transfer_chain_id: Option<ChainId>,
+  /// Amount actually transferred.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub success_amount: Option<Decimal>,
+  /// Settlement status.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub status: Option<BatchTransferStatus>,
+  /// Exchange failure code.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  #[view(get(const = false))]
+  pub error_code: Option<Utf8Bytes>,
+  /// Exchange failure message.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  #[view(get(const = false))]
+  pub error_msg: Option<Utf8Bytes>,
+  /// Creation timestamp.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub create_time: Option<TimestampMs>,
+  /// Last update timestamp.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub update_time: Option<TimestampMs>,
 }
 
 /// Historical L1 batch transfer record returned by `GET /aster-chain/v3/batch-transfer/history`.
@@ -154,61 +336,176 @@ pub struct BatchTransferHistoryItem {
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct BatchTransferHistory {
-  /// Client-assigned idempotent batch transfer identifier.
-  client_tran_id: ClientTranId,
-  /// Aggregate settlement status across all legs.
-  status: BatchTransferStatus,
-  /// Creation timestamp in Unix milliseconds.
-  create_time: TimestampMs,
-  /// Optional last update timestamp in Unix milliseconds.
+  /// Client-assigned batch ID.
   #[cfg_attr(
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
-  update_time: Option<TimestampMs>,
-  /// Per-leg settlement statuses.
+  pub client_tran_id: Option<ClientTranId>,
+  /// Aggregate settlement status.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub status: Option<BatchTransferStatus>,
+  /// Creation timestamp in Unix milliseconds.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub create_time: Option<TimestampMs>,
+  /// Last update timestamp in Unix milliseconds.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub update_time: Option<TimestampMs>,
+  /// Number of submitted items.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub total_count: Option<u32>,
+  /// Number of successful items.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub success_count: Option<u32>,
+  /// Number of failed items.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub fail_count: Option<u32>,
+  /// Number of partially successful items.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub partial_count: Option<u32>,
+  /// Number of processing items.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub processing_count: Option<u32>,
+  /// Failed item details, when supplied.
   #[view(get(const = false))]
   #[cfg_attr(
     feature = "serde",
-    serde(default, with = "crate::utils::serde::thin_vec_or_null")
+    serde(default, skip_serializing_if = "Option::is_none")
   )]
-  items: ThinVec<BatchTransferHistoryItem>,
+  pub failed_items: Option<ThinVec<BatchTransferHistoryItem>>,
+  /// All item details, when supplied.
+  #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub details: Option<ThinVec<BatchTransferHistoryItem>>,
 }
 
-/// Staking account / pool position returned by `/aster-chain/v3/staking/*` endpoints
-/// (`stakeAccountStatus`, `myStaking`, `claimableRewards`).
+/// A page of batch transfer history.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct BatchTransferHistoryPage {
+  /// Total matching batches.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub total: Option<u64>,
+  /// Matching batch rows, when supplied.
+  #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub rows: Option<ThinVec<BatchTransferHistory>>,
+}
+
+/// Current staking position returned by `myStaking`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct StakingPosition {
-  /// Optional staking pool or validator identifier.
+  /// Validator address, if supplied.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub validator_address: Option<WalletAddress>,
+  /// Staked principal, if supplied.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub stake_amount: Option<Decimal>,
+  /// Lock period code, if supplied.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
   #[view(get(const = false))]
+  pub period_code: Option<Utf8Bytes>,
+  /// Position start time.
   #[cfg_attr(
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
-  pool_id: Option<Utf8Bytes>,
-  /// Staked asset ticker (for example, `ASTER`).
-  asset: Asset,
-  /// Currently staked principal amount.
-  staked_amount: Decimal,
-  /// Accrued claimable reward amount.
-  claimable_rewards: Decimal,
-  /// Optional unbonding / unlock timestamp in Unix milliseconds.
+  pub start_time: Option<TimestampMs>,
+  /// Position end time.
   #[cfg_attr(
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
-  unlock_time: Option<TimestampMs>,
-  /// Optional staking lifecycle status label.
+  pub end_time: Option<TimestampMs>,
+  /// Staking lifecycle status.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
   #[view(get(const = false))]
+  pub status: Option<Utf8Bytes>,
+}
+
+/// Claimable staking rewards, separate from the staked principal.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct ClaimableRewards {
+  /// Amount currently claimable.
   #[cfg_attr(
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
-  status: Option<Utf8Bytes>,
+  pub claimable_amount: Option<Decimal>,
+  /// Reward asset.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub asset: Option<Asset>,
+  /// Total accrued rewards.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub accrued_rewards: Option<Decimal>,
+  /// Time of the last claim.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pub last_claim_time: Option<TimestampMs>,
 }
 
 /// Multi-chain withdrawal fee estimate returned by `GET /api/v3/aster/withdraw/estimateFee`.

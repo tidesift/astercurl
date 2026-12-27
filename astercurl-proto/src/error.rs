@@ -173,6 +173,9 @@ pub enum DecodeError {
   /// Expected UTF-8 payload contained invalid bytes.
   #[error("invalid UTF-8 payload: {0}")]
   InvalidUtf8(Utf8Bytes),
+  /// A syntactically valid response lacked required operation-specific information.
+  #[error("invalid response: {0}")]
+  InvalidResponse(Utf8Bytes),
 }
 
 /// Error returned by the zero-crypto AsterDEX V3 signing boundary.
