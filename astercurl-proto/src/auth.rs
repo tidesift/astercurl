@@ -352,6 +352,7 @@ fn parse_query_pairs(query: &str) -> Vec<(String, String)> {
 ///
 /// Guarded cancellations require the placement nonce in the request and as the signing
 /// argument. Conflicting nonces or deadlines fail before the signer is called.
+/// Requests requiring main-wallet authorization cannot be signed by an agent.
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 pub fn sign_agent_request(
@@ -362,6 +363,9 @@ pub fn sign_agent_request(
   nonce_window: Option<NonceWindow>,
   signer: &impl AgentSigner,
 ) -> Result<EncodedRequest, SigningError> {
+  if request.requires_main_wallet_signature() {
+    return Err(SigningError::MainWalletRequired);
+  }
   let (base_path, existing_query) = match request.path_and_query().split_once('?') {
     Some((p, q)) => (p, q),
     None => (request.path_and_query(), ""),

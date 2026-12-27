@@ -2,7 +2,7 @@
 //! staking REST operations.
 
 use astercurl_types::{
-  ClientTranId, InvalidClientTranIdError, ThinVec, TimestampMs, Utf8Bytes,
+  ClientTranId, EvmAddress, InvalidClientTranIdError, NonceUs, ThinVec, TimestampMs, Utf8Bytes,
   rest::chain::{
     AccountPrivacy, BatchTransferHistoryPage, BatchTransferReceipt, BatchTransferReceiptItem,
     BatchTransferRequest, ChainTransferReceipt, ChainTransferRequest, ClaimableRewards,
@@ -13,6 +13,7 @@ use tidecurl_utils::{EncodedBody, HttpMethod, JsonCodec, QueryBuilder, utf8_from
 use vitrina::View;
 
 use crate::{
+  auth::SignatureHex,
   error::{DecodeError, EncodeError},
   http::operation::{AuthRequirement, EncodedRequest, HttpOperation, decode_aster_response},
   network::EndpointHost,
@@ -85,12 +86,45 @@ impl HttpOperation for ModifyAccountPrivacy {
   }
 }
 
-/// `POST /aster-chain/v3/transfer` — submits a single Aster Chain L1 transfer.
+/// Source-wallet authorization for an Aster Chain single or batch transfer.
+///
+/// The caller supplies the source wallet's EIP-712 signature for the exact transfer,
+/// including its microsecond nonce and the encoded `items` for a batch. The client
+/// forwards the signature without deriving or verifying it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+pub struct TransferAuthorization {
+  /// Source account's EVM wallet.
+  user: EvmAddress,
+  /// Microsecond nonce used to authorize this transfer.
+  nonce: NonceUs,
+  /// Signature produced by the source account.
+  #[view(skip(get))]
+  signature: SignatureHex,
+}
+
+impl TransferAuthorization {
+  fn append_to(&self, form: &mut QueryBuilder) -> Result<(), EncodeError> {
+    if !self.user.is_valid() {
+      return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
+        "transfer authorization requires a valid EVM source wallet",
+      )));
+    }
+    form.push_u64("nonce", self.nonce.get());
+    form.push_str("user", self.user.as_str());
+    form.push_str("signature", self.signature.as_str());
+    Ok(())
+  }
+}
+
+/// `POST /aster-chain/v3/transfer` — submits a single transfer authorized by the source wallet.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(new(const, attrs(inline)), get(const, attrs(inline)))]
 pub struct SubmitChainTransfer {
   /// Transfer payload.
   request: ChainTransferRequest,
+  /// Source-wallet authorization for this request.
+  authorization: TransferAuthorization,
 }
 
 impl HttpOperation for SubmitChainTransfer {
@@ -121,12 +155,13 @@ impl HttpOperation for SubmitChainTransfer {
     if let Some(tran_id) = self.request.client_tran_id() {
       q.push_str("clientTranId", tran_id.as_str());
     }
+    self.authorization.append_to(&mut q)?;
     Ok(EncodedRequest::new(
       EndpointHost::ChainRest,
       HttpMethod::Post,
       Utf8Bytes::from_static("/aster-chain/v3/transfer"),
       EncodedBody::FormUrlEncoded(q.into_query().into_bytes()),
-      AuthRequirement::AgentSigned,
+      AuthRequirement::MainWalletSigned,
       50,
       false,
     ))
@@ -181,6 +216,8 @@ pub struct BatchTransferSubmission {
 pub struct SubmitBatchTransfer {
   /// Multi-recipient L1 batch transfer request.
   request: BatchTransferRequest,
+  /// Source-wallet authorization for this request.
+  authorization: TransferAuthorization,
 }
 
 impl HttpOperation for SubmitBatchTransfer {
@@ -203,6 +240,15 @@ impl HttpOperation for SubmitBatchTransfer {
       if !item.to_address().is_evm() {
         return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
           "batch recipient must be an EVM address",
+        )));
+      }
+      if item
+        .to_address()
+        .as_str()
+        .eq_ignore_ascii_case(self.authorization.user.as_str())
+      {
+        return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
+          "batch recipient cannot be the source wallet",
         )));
       }
       if item.asset().as_str().is_empty()
@@ -235,12 +281,13 @@ impl HttpOperation for SubmitBatchTransfer {
     let mut q = QueryBuilder::new();
     q.push_str("clientTranId", self.request.client_tran_id().as_str());
     q.push_str("items", transfers_str);
+    self.authorization.append_to(&mut q)?;
     Ok(EncodedRequest::new(
       EndpointHost::ChainRest,
       HttpMethod::Post,
       Utf8Bytes::from_static("/aster-chain/v3/batch-transfer"),
       EncodedBody::FormUrlEncoded(q.into_query().into_bytes()),
-      AuthRequirement::AgentSigned,
+      AuthRequirement::MainWalletSigned,
       50,
       false,
     ))

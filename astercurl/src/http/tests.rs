@@ -1,13 +1,20 @@
 use std::sync::Mutex;
 
 use astercurl_proto::{
-  AuthRequirement, EncodeError, EncodedBody, EncodedRequest, EndpointHost, HttpMethod,
-  HttpOperation, JsonCodec, Network,
-  http::{chain::SubmitBatchTransfer, decode_aster_empty},
+  AgentCredentials, AgentSigner, AuthRequirement, EncodeError, EncodedBody, EncodedRequest,
+  EndpointHost, HttpMethod, HttpOperation, JsonCodec, Network, SignatureHex, SigningError,
+  V3SignPayload,
+  http::{
+    chain::{
+      GetBatchTransferHistory, SubmitBatchTransfer, SubmitChainTransfer, TransferAuthorization,
+    },
+    decode_aster_empty,
+  },
 };
 use astercurl_types::{
-  Asset, ClientTranId, Decimal, Empty, ThinVec, Utf8Bytes, WalletAddress,
-  rest::chain::{BatchTransferItem, BatchTransferRequest},
+  Asset, ClientTranId, Decimal, Empty, EvmAddress, NonceUs, NonceWindow, ThinVec, Utf8Bytes,
+  WalletAddress,
+  rest::chain::{BatchTransferItem, BatchTransferRequest, ChainTransferRequest},
 };
 use tidecurl_transport::{
   AsyncHttpTransport, BoxHttpFuture, RawHttpRequest, RawHttpResponse, SyncHttpTransport,
@@ -247,22 +254,107 @@ async fn async_disposition_tracks_dispatch_and_retains_answers() {
   assert_eq!(client.transport().calls(), 1);
 }
 
-fn invalid_batch() -> SubmitBatchTransfer {
+fn source_authorization() -> TransferAuthorization {
+  TransferAuthorization::new(
+    EvmAddress::from("0xcccccccccccccccccccccccccccccccccccccccc"),
+    NonceUs::new(100),
+    SignatureHex::parse(&format!("0x{}", "a".repeat(130))).unwrap(),
+  )
+}
+
+fn transfer_batch(amount: &str) -> SubmitBatchTransfer {
   let item = BatchTransferItem::new(
     WalletAddress::from("0x1111111111111111111111111111111111111111"),
     Asset::from("USDT"),
-    Decimal::from_str_exact("1.000000001").unwrap(),
+    Decimal::from_str_exact(amount).unwrap(),
   );
-  SubmitBatchTransfer::new(BatchTransferRequest::new(
-    ClientTranId::try_new_batch("batch-20261026-000000001").unwrap(),
-    ThinVec::from(vec![item]),
-  ))
+  SubmitBatchTransfer::new(
+    BatchTransferRequest::new(
+      ClientTranId::try_new_batch("batch-20261026-000000001").unwrap(),
+      ThinVec::from(vec![item]),
+    ),
+    source_authorization(),
+  )
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn chain_transfers_require_source_wallet_dispatch_on_both_clients() {
+  struct UnexpectedSigner;
+  impl AgentSigner for UnexpectedSigner {
+    fn sign_v3(&self, _: &V3SignPayload) -> Result<SignatureHex, SigningError> {
+      panic!("the agent cannot authorize Chain transfers")
+    }
+  }
+
+  let agent = AgentCredentials::try_new(
+    "0xcccccccccccccccccccccccccccccccccccccccc",
+    "0x2222222222222222222222222222222222222222",
+  )
+  .unwrap();
+  let single = SubmitChainTransfer::new(
+    ChainTransferRequest::new(
+      WalletAddress::from("0x1111111111111111111111111111111111111111"),
+      Asset::from("USDT"),
+      Decimal::TEN,
+    ),
+    source_authorization(),
+  );
+  let batch = transfer_batch("1.5");
+  let sync = SyncHttpClient::official(
+    Network::Testnet,
+    MockTransport::new(Ok(response(
+      200,
+      br#"{"transferId":"123456789","status":"SUCCESS"}"#,
+    ))),
+  );
+  let asynchronous = AsyncHttpClient::official(
+    Network::Testnet,
+    MockTransport::new(Ok(response(200, br#"{"clientTranId":"batch-20261026-000000001","status":"I","totalCount":1,"items":[{"toAddress":"0x1111111111111111111111111111111111111111","asset":"USDT","transferId":"100001"}]}"#))),
+  );
+  let nonce = NonceUs::new(101);
+  let window = Some(NonceWindow::try_new(5).unwrap());
+  for error in [
+    sync
+      .execute_signed(&single, &agent, nonce, window, &UnexpectedSigner)
+      .unwrap_err(),
+    sync
+      .execute_signed(&batch, &agent, nonce, None, &UnexpectedSigner)
+      .unwrap_err(),
+    asynchronous
+      .execute_signed(&single, &agent, nonce, None, &UnexpectedSigner)
+      .await
+      .unwrap_err(),
+    asynchronous
+      .execute_signed(&batch, &agent, nonce, window, &UnexpectedSigner)
+      .await
+      .unwrap_err(),
+  ] {
+    assert_eq!(error.disposition(), ExecutionDisposition::NotSent);
+    assert!(matches!(
+      error,
+      HttpClientError::Signing(SigningError::MainWalletRequired)
+    ));
+  }
+  assert!(matches!(
+    sync.execute(&GetBatchTransferHistory::new()),
+    Err(HttpClientError::MissingAgentSigner)
+  ));
+  assert_eq!(sync.transport().calls(), 0);
+  assert_eq!(asynchronous.transport().calls(), 0);
+  assert_eq!(
+    sync.execute(&single).unwrap().body().transfer_id(),
+    "123456789"
+  );
+  let answer = asynchronous.execute(&batch).await.unwrap();
+  assert!(answer.body().outcomes()[0].is_accepted());
+  assert_eq!(sync.transport().calls(), 1);
+  assert_eq!(asynchronous.transport().calls(), 1);
 }
 
 #[test]
 fn invalid_chain_batch_does_not_reach_sync_transport() {
   let client = SyncHttpClient::official(Network::Mainnet, MockTransport::new(Err(LostResponse)));
-  let error = client.execute(&invalid_batch()).unwrap_err();
+  let error = client.execute(&transfer_batch("1.000000001")).unwrap_err();
   assert!(matches!(error, HttpClientError::Encode(_)));
   assert_eq!(error.disposition(), ExecutionDisposition::NotSent);
   assert_eq!(client.transport().calls(), 0);
@@ -271,7 +363,10 @@ fn invalid_chain_batch_does_not_reach_sync_transport() {
 #[tokio::test(flavor = "current_thread")]
 async fn invalid_chain_batch_does_not_reach_async_transport() {
   let client = AsyncHttpClient::official(Network::Mainnet, MockTransport::new(Err(LostResponse)));
-  let error = client.execute(&invalid_batch()).await.unwrap_err();
+  let error = client
+    .execute(&transfer_batch("1.000000001"))
+    .await
+    .unwrap_err();
   assert!(matches!(error, HttpClientError::Encode(_)));
   assert_eq!(error.disposition(), ExecutionDisposition::NotSent);
   assert_eq!(client.transport().calls(), 0);

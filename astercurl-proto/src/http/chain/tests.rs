@@ -1,4 +1,4 @@
-use std::{string::ToString, vec};
+use std::{format, string::ToString, vec};
 
 use astercurl_types::{
   AccountPrivacyStatus, Asset, BatchTransferStatus, ChainId, Decimal, WalletAddress,
@@ -6,7 +6,20 @@ use astercurl_types::{
 };
 
 use super::*;
-use crate::SerdeJson;
+use crate::{
+  AgentCredentials, AgentSigner, Network, SerdeJson, SigningError, V3SignPayload,
+  sign_agent_request,
+};
+
+const SOURCE: &str = "0xcccccccccccccccccccccccccccccccccccccccc";
+
+fn authorization() -> TransferAuthorization {
+  TransferAuthorization::new(
+    EvmAddress::from(SOURCE),
+    NonceUs::new(100),
+    SignatureHex::parse(&format!("0x{}", "a".repeat(130))).unwrap(),
+  )
+}
 
 #[test]
 fn mutations_are_not_repeatable() {
@@ -19,7 +32,7 @@ fn mutations_are_not_repeatable() {
   let single = ChainTransferRequest::new(address.clone(), Asset::from("USDT"), Decimal::TEN)
     .with_client_tran_id(ClientTranId::try_new_wallet("tx-chain-1").unwrap());
   assert!(
-    !SubmitChainTransfer::new(single)
+    !SubmitChainTransfer::new(single, authorization())
       .encode(&SerdeJson)
       .unwrap()
       .idempotent()
@@ -31,7 +44,7 @@ fn mutations_are_not_repeatable() {
     ThinVec::from(vec![item]),
   );
   assert!(
-    !SubmitBatchTransfer::new(batch)
+    !SubmitBatchTransfer::new(batch, authorization())
       .encode(&SerdeJson)
       .unwrap()
       .idempotent()
@@ -48,23 +61,110 @@ fn item(address: &str, amount: &str) -> BatchTransferItem {
 }
 
 fn batch(items: ThinVec<BatchTransferItem>) -> SubmitBatchTransfer {
-  SubmitBatchTransfer::new(BatchTransferRequest::new(
-    ClientTranId::try_new_batch("batch-20261026-000000001").unwrap(),
-    items,
-  ))
+  SubmitBatchTransfer::new(
+    BatchTransferRequest::new(
+      ClientTranId::try_new_batch("batch-20261026-000000001").unwrap(),
+      items,
+    ),
+    authorization(),
+  )
 }
 
 const A: &str = "0x1111111111111111111111111111111111111111";
 const B: &str = "0x2222222222222222222222222222222222222222";
 
 #[test]
+fn transfer_forms_use_only_the_source_wallet_and_history_uses_the_agent() {
+  struct UnexpectedSigner;
+  impl AgentSigner for UnexpectedSigner {
+    fn sign_v3(&self, _: &V3SignPayload) -> Result<SignatureHex, SigningError> {
+      panic!("agent called for a source-wallet transfer")
+    }
+  }
+
+  let single = SubmitChainTransfer::new(
+    ChainTransferRequest::new(WalletAddress::from(A), Asset::from("USDT"), Decimal::TEN),
+    authorization(),
+  );
+  let multiple = batch(ThinVec::from(vec![item(A, "1.5"), item(B, "2")]));
+  for encoded in [
+    single.encode(&SerdeJson).unwrap(),
+    multiple.encode(&SerdeJson).unwrap(),
+  ] {
+    assert_eq!(encoded.auth(), AuthRequirement::MainWalletSigned);
+    assert_eq!(encoded.host(), EndpointHost::ChainRest);
+    assert_eq!(encoded.method(), HttpMethod::Post);
+    let body = core::str::from_utf8(encoded.body().as_bytes()).unwrap();
+    assert!(body.ends_with(&format!(
+      "&nonce=100&user={SOURCE}&signature=0x{}",
+      "a".repeat(130)
+    )));
+    for field in ["user=", "nonce=", "signature="] {
+      assert_eq!(
+        body
+          .split('&')
+          .filter(|part| part.starts_with(field))
+          .count(),
+        1
+      );
+    }
+    assert!(!body.split('&').any(|part| part.starts_with("signer=")));
+    assert_eq!(
+      sign_agent_request(
+        encoded,
+        &AgentCredentials::try_new(SOURCE, B).unwrap(),
+        Network::Testnet,
+        NonceUs::new(100),
+        None,
+        &UnexpectedSigner,
+      ),
+      Err(SigningError::MainWalletRequired)
+    );
+  }
+  let history = GetBatchTransferHistory::new().encode(&SerdeJson).unwrap();
+  assert_eq!(history.auth(), AuthRequirement::AgentSigned);
+  assert_eq!(history.method(), HttpMethod::Get);
+  assert_eq!(
+    history.path_and_query(),
+    "/aster-chain/v3/batch-transfer/history"
+  );
+}
+
+#[test]
+fn invalid_sources_and_batch_transfers_to_the_source_are_refused() {
+  let mut invalid = authorization();
+  invalid.user = EvmAddress::from("invalid");
+  let request =
+    ChainTransferRequest::new(WalletAddress::from(A), Asset::from("USDT"), Decimal::TEN);
+  assert!(
+    SubmitChainTransfer::new(request, invalid.clone())
+      .encode(&SerdeJson)
+      .is_err()
+  );
+  let mut multiple = batch(ThinVec::from(vec![item(A, "1")]));
+  multiple.authorization = invalid;
+  assert!(multiple.encode(&SerdeJson).is_err());
+  assert!(
+    batch(ThinVec::from(vec![
+      item(A, "1"),
+      item(&SOURCE.to_ascii_uppercase(), "2")
+    ]))
+    .encode(&SerdeJson)
+    .is_err()
+  );
+}
+
+#[test]
 fn single_transfer_accepts_positive_amounts_beyond_batch_precision() {
   let single = |amount: &str| {
-    SubmitChainTransfer::new(ChainTransferRequest::new(
-      WalletAddress::from(A),
-      Asset::from("USDT"),
-      Decimal::from_str_exact(amount).unwrap(),
-    ))
+    SubmitChainTransfer::new(
+      ChainTransferRequest::new(
+        WalletAddress::from(A),
+        Asset::from("USDT"),
+        Decimal::from_str_exact(amount).unwrap(),
+      ),
+      authorization(),
+    )
   };
   let encoded = single("1.000000001").encode(&SerdeJson).unwrap();
   let body = core::str::from_utf8(encoded.body().as_bytes()).unwrap();
@@ -80,11 +180,10 @@ fn single_transfer_accepts_positive_amounts_beyond_batch_precision() {
 
 #[test]
 fn single_transfer_receipt_and_weight() {
-  let op = SubmitChainTransfer::new(ChainTransferRequest::new(
-    WalletAddress::from(A),
-    Asset::from("USDT"),
-    Decimal::TEN,
-  ));
+  let op = SubmitChainTransfer::new(
+    ChainTransferRequest::new(WalletAddress::from(A), Asset::from("USDT"), Decimal::TEN),
+    authorization(),
+  );
   assert_eq!(op.encode(&SerdeJson).unwrap().weight(), 50);
   let result = op.decode(
     200,

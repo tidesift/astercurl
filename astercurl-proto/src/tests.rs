@@ -471,7 +471,7 @@ mod serde_tests {
       },
       chain::{
         GetAccountPrivacy, GetBatchTransferHistory, GetMyStaking, ModifyAccountPrivacy,
-        SubmitBatchTransfer,
+        SubmitBatchTransfer, TransferAuthorization,
       },
       futures::{
         BatchOrderResult, CancelAllOpenOrders, CancelOrder, CloseListenKey, CreateListenKey,
@@ -1310,6 +1310,14 @@ mod serde_tests {
     assert!(matches!(raw_err, DecodeError::HttpStatus(e) if e.status() == 503));
   }
 
+  fn transfer_authorization() -> TransferAuthorization {
+    TransferAuthorization::new(
+      EvmAddress::from("0xcccccccccccccccccccccccccccccccccccccccc"),
+      NonceUs::new(100),
+      crate::SignatureHex::parse(&std::format!("0x{}", "a".repeat(130))).unwrap(),
+    )
+  }
+
   #[test]
   fn builder_spot_and_chain_operations() {
     let codec = SerdeJson;
@@ -1462,21 +1470,27 @@ mod serde_tests {
       "/aster-chain/v3/account/modify-status"
     );
     assert!(matches!(
-      SubmitBatchTransfer::new(BatchTransferRequest::new(
-        ClientTranId::try_new_batch("batch_id_0123456789012345").unwrap(),
-        ThinVec::new()
-      ))
+      SubmitBatchTransfer::new(
+        BatchTransferRequest::new(
+          ClientTranId::try_new_batch("batch_id_0123456789012345").unwrap(),
+          ThinVec::new(),
+        ),
+        transfer_authorization()
+      )
       .encode(&codec),
       Err(EncodeError::InvalidBatchSize { actual: 0, max: 10 })
     ));
-    let batch_tx = SubmitBatchTransfer::new(BatchTransferRequest::new(
-      ClientTranId::try_new_batch("batch_id_0123456789012345").unwrap(),
-      ThinVec::from(vec![BatchTransferItem::new(
-        user,
-        Asset::from("USDT"),
-        Decimal::TEN,
-      )]),
-    ))
+    let batch_tx = SubmitBatchTransfer::new(
+      BatchTransferRequest::new(
+        ClientTranId::try_new_batch("batch_id_0123456789012345").unwrap(),
+        ThinVec::from(vec![BatchTransferItem::new(
+          user,
+          Asset::from("USDT"),
+          Decimal::TEN,
+        )]),
+      ),
+      transfer_authorization(),
+    )
     .encode(&codec)
     .unwrap();
     assert_eq!(batch_tx.host(), EndpointHost::ChainRest);
@@ -2852,19 +2866,20 @@ mod serde_tests {
       SubmitChainTransfer::new(
         ChainTransferRequest::new(user.clone(), Asset::from("USDT"), Decimal::TEN)
           .with_client_tran_id(ClientTranId::from("")),
+        transfer_authorization(),
       )
       .encode(&codec),
       Err(EncodeError::InvalidClientTranId(_))
     ));
-    let non_idemp = SubmitChainTransfer::new(ChainTransferRequest::new(
-      user.clone(),
-      Asset::from("USDT"),
-      Decimal::TEN,
-    ));
+    let non_idemp = SubmitChainTransfer::new(
+      ChainTransferRequest::new(user.clone(), Asset::from("USDT"), Decimal::TEN),
+      transfer_authorization(),
+    );
     assert!(!non_idemp.encode(&codec).unwrap().idempotent());
     let transfer = SubmitChainTransfer::new(
       ChainTransferRequest::new(user.clone(), Asset::from("USDT"), Decimal::TEN)
         .with_client_tran_id(ClientTranId::try_new_wallet("tx-chain-1").unwrap()),
+      transfer_authorization(),
     );
     let transfer_req = transfer.encode(&codec).unwrap();
     assert!(!transfer_req.idempotent());
@@ -2883,17 +2898,23 @@ mod serde_tests {
 
     let item = BatchTransferItem::new(user, Asset::from("USDT"), Decimal::TEN);
     assert!(matches!(
-      SubmitBatchTransfer::new(BatchTransferRequest::new(
-        ClientTranId::from("short"),
-        ThinVec::from(vec![item.clone()]),
-      ))
+      SubmitBatchTransfer::new(
+        BatchTransferRequest::new(
+          ClientTranId::from("short"),
+          ThinVec::from(vec![item.clone()]),
+        ),
+        transfer_authorization()
+      )
       .encode(&codec),
       Err(EncodeError::InvalidClientTranId(_))
     ));
-    let batch_op = SubmitBatchTransfer::new(BatchTransferRequest::new(
-      ClientTranId::try_new_batch("batch_id_0123456789012345").unwrap(),
-      ThinVec::from(vec![item]),
-    ));
+    let batch_op = SubmitBatchTransfer::new(
+      BatchTransferRequest::new(
+        ClientTranId::try_new_batch("batch_id_0123456789012345").unwrap(),
+        ThinVec::from(vec![item]),
+      ),
+      transfer_authorization(),
+    );
     assert!(!batch_op.encode(&codec).unwrap().idempotent());
     assert_eq!(
       batch_op

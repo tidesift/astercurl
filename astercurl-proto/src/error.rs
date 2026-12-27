@@ -183,6 +183,9 @@ pub enum DecodeError {
 #[view(is(attrs(inline)))]
 #[non_exhaustive]
 pub enum SigningError {
+  /// This operation requires the account owner's authorization.
+  #[error("this operation requires main-wallet authorization")]
+  MainWalletRequired,
   /// A guarded cancellation omitted the nonce of the original placement.
   #[error("guarded cancellation requires the original order nonce")]
   MissingOriginalNonce,
