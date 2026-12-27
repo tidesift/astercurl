@@ -493,3 +493,6 @@ impl WsSession {
     self.events.push_back(WsEvent::ServerError { id, error });
   }
 }
+
+#[cfg(test)]
+mod tests;

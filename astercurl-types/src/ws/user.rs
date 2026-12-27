@@ -505,6 +505,168 @@ pub struct WsTradePro {
   is_maker: Option<bool>,
 }
 
+/// Flat Spot order and fill update (`"e": "executionReport"`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct WsSpotExecutionReport {
+  /// Event timestamp in Unix milliseconds (`E`).
+  #[cfg_attr(feature = "serde", serde(rename = "E"))]
+  event_time: TimestampMs,
+  /// Trading symbol (`s`).
+  #[cfg_attr(feature = "serde", serde(rename = "s"))]
+  symbol: Symbol,
+  /// Client order identifier (`c`).
+  #[cfg_attr(feature = "serde", serde(rename = "c"))]
+  client_order_id: ClientOrderId,
+  /// Order side (`S`).
+  #[cfg_attr(feature = "serde", serde(rename = "S"))]
+  side: OrderSide,
+  /// Order type (`o`).
+  #[cfg_attr(feature = "serde", serde(rename = "o"))]
+  order_type: OrderType,
+  /// Time in force (`f`).
+  #[cfg_attr(feature = "serde", serde(rename = "f"))]
+  time_in_force: TimeInForce,
+  /// Original order quantity (`q`).
+  #[cfg_attr(feature = "serde", serde(rename = "q"))]
+  orig_qty: Decimal,
+  /// Order price (`p`).
+  #[cfg_attr(feature = "serde", serde(rename = "p"))]
+  price: Decimal,
+  /// Average execution price (`ap`), when supplied.
+  #[cfg_attr(
+    feature = "serde",
+    serde(rename = "ap", default, skip_serializing_if = "Option::is_none")
+  )]
+  avg_price: Option<Decimal>,
+  /// Stop price (`P`), when supplied.
+  #[cfg_attr(
+    feature = "serde",
+    serde(rename = "P", default, skip_serializing_if = "Option::is_none")
+  )]
+  stop_price: Option<Decimal>,
+  /// Execution type (`x`), including values introduced by the venue.
+  #[view(get(const = false))]
+  #[cfg_attr(feature = "serde", serde(rename = "x"))]
+  execution_type: Utf8Bytes,
+  /// Order status (`X`).
+  #[cfg_attr(feature = "serde", serde(rename = "X"))]
+  order_status: OrderStatus,
+  /// Exchange order identifier (`i`).
+  #[cfg_attr(feature = "serde", serde(rename = "i"))]
+  order_id: OrderId,
+  /// Last executed quantity (`l`).
+  #[cfg_attr(feature = "serde", serde(rename = "l"))]
+  last_filled_qty: Decimal,
+  /// Cumulative executed quantity (`z`).
+  #[cfg_attr(feature = "serde", serde(rename = "z"))]
+  accumulated_filled_qty: Decimal,
+  /// Last execution price (`L`).
+  #[cfg_attr(feature = "serde", serde(rename = "L"))]
+  last_filled_price: Decimal,
+  /// Commission amount (`n`), when supplied.
+  #[cfg_attr(
+    feature = "serde",
+    serde(rename = "n", default, skip_serializing_if = "Option::is_none")
+  )]
+  commission: Option<Decimal>,
+  /// Commission asset (`N`), when supplied.
+  #[cfg_attr(
+    feature = "serde",
+    serde(rename = "N", default, skip_serializing_if = "Option::is_none")
+  )]
+  commission_asset: Option<Asset>,
+  /// Transaction timestamp in Unix milliseconds (`T`).
+  #[cfg_attr(feature = "serde", serde(rename = "T"))]
+  transaction_time: TimestampMs,
+  /// Trade identifier (`t`), when supplied.
+  #[cfg_attr(
+    feature = "serde",
+    serde(rename = "t", default, skip_serializing_if = "Option::is_none")
+  )]
+  trade_id: Option<TradeId>,
+  /// Whether the fill was on the maker side (`m`), when supplied.
+  #[cfg_attr(
+    feature = "serde",
+    serde(rename = "m", default, skip_serializing_if = "Option::is_none")
+  )]
+  is_maker: Option<bool>,
+  /// Original order type (`ot`), when supplied.
+  #[cfg_attr(
+    feature = "serde",
+    serde(rename = "ot", default, skip_serializing_if = "Option::is_none")
+  )]
+  original_order_type: Option<OrderType>,
+  /// Order creation timestamp in Unix milliseconds (`O`), when supplied.
+  #[cfg_attr(
+    feature = "serde",
+    serde(rename = "O", default, skip_serializing_if = "Option::is_none")
+  )]
+  order_creation_time: Option<TimestampMs>,
+  /// Cumulative quote asset quantity (`Z`), when supplied.
+  #[cfg_attr(
+    feature = "serde",
+    serde(rename = "Z", default, skip_serializing_if = "Option::is_none")
+  )]
+  cumulative_quote_qty: Option<Decimal>,
+  /// Last quote asset quantity (`Y`), when supplied.
+  #[cfg_attr(
+    feature = "serde",
+    serde(rename = "Y", default, skip_serializing_if = "Option::is_none")
+  )]
+  last_quote_qty: Option<Decimal>,
+  /// Requested quote asset quantity (`Q`), when supplied.
+  #[cfg_attr(
+    feature = "serde",
+    serde(rename = "Q", default, skip_serializing_if = "Option::is_none")
+  )]
+  quote_order_qty: Option<Decimal>,
+}
+
+/// A Spot asset's free and locked balances inside [`WsSpotAccountPosition`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct WsSpotBalance {
+  /// Asset ticker (`a`).
+  #[cfg_attr(feature = "serde", serde(rename = "a"))]
+  asset: Asset,
+  /// Free amount (`f`).
+  #[cfg_attr(feature = "serde", serde(rename = "f"))]
+  free: Decimal,
+  /// Locked amount (`l`).
+  #[cfg_attr(feature = "serde", serde(rename = "l"))]
+  locked: Decimal,
+}
+
+/// Spot balance update (`"e": "outboundAccountPosition"`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct WsSpotAccountPosition {
+  /// Event timestamp in Unix milliseconds (`E`).
+  #[cfg_attr(feature = "serde", serde(rename = "E"))]
+  event_time: TimestampMs,
+  /// Last account update timestamp in Unix milliseconds (`T`).
+  #[cfg_attr(feature = "serde", serde(rename = "T"))]
+  update_time: TimestampMs,
+  /// Reason text (`m`), when supplied.
+  #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(rename = "m", default, skip_serializing_if = "Option::is_none")
+  )]
+  reason: Option<Utf8Bytes>,
+  /// Asset balances reported in this update (`B`).
+  #[view(get(const = false))]
+  #[cfg_attr(feature = "serde", serde(rename = "B"))]
+  balances: ThinVec<WsSpotBalance>,
+}
+
 /// Platform or account-targeted announcement push (`"PUBLIC_ANNOUNCEMENT"` / `"DIRECT_ANNOUNCEMENT"`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
@@ -560,6 +722,12 @@ pub enum WsUserEvent {
   /// Order and execution fill update (`"ORDER_TRADE_UPDATE"`).
   #[cfg_attr(feature = "serde", serde(rename = "ORDER_TRADE_UPDATE"))]
   OrderTradeUpdate(Box<WsOrderTradeUpdate>),
+  /// Spot order and execution update (`"executionReport"`).
+  #[cfg_attr(feature = "serde", serde(rename = "executionReport"))]
+  SpotExecutionReport(Box<WsSpotExecutionReport>),
+  /// Spot free and locked balance update (`"outboundAccountPosition"`).
+  #[cfg_attr(feature = "serde", serde(rename = "outboundAccountPosition"))]
+  SpotAccountPosition(WsSpotAccountPosition),
   /// Leverage or multi-assets margin config update (`"ACCOUNT_CONFIG_UPDATE"`).
   #[cfg_attr(feature = "serde", serde(rename = "ACCOUNT_CONFIG_UPDATE"))]
   AccountConfigUpdate(WsAccountConfigUpdate),

@@ -23,6 +23,6 @@ pub use market::{
 pub use user::{
   WsAccountConfigUpdate, WsAccountLeverageConfig, WsAccountMultiAssetConfig, WsAccountUpdate,
   WsAccountUpdateData, WsAnnouncement, WsBalanceUpdate, WsListenKeyExpired, WsMarginCall,
-  WsMarginCallPosition, WsOrderTradeUpdate, WsOrderUpdateData, WsPositionUpdate, WsTradePro,
-  WsUserEvent,
+  WsMarginCallPosition, WsOrderTradeUpdate, WsOrderUpdateData, WsPositionUpdate,
+  WsSpotAccountPosition, WsSpotBalance, WsSpotExecutionReport, WsTradePro, WsUserEvent,
 };
