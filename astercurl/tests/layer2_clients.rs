@@ -1028,7 +1028,6 @@ fn ws_options_targets_frames_codecs_errors_and_timers_coverage() {
     Ok(Some(WsFrame::Text(ack_unsub.to_owned()))),
     Ok(Some(WsFrame::Binary(vec![0xff, 0xfe]))),
     Err(MockErr("read boom")),
-    Ok(Some(WsFrame::Close)),
   ]);
   let mut sync_ws = SyncWsClient::connect(&sync_conn, &zero_opts).unwrap();
   assert_eq!(
@@ -1073,21 +1072,50 @@ fn ws_options_targets_frames_codecs_errors_and_timers_coverage() {
   );
   let ack_ev = sync_ws.next_event(None).unwrap().unwrap();
   assert!(matches!(ack_ev.as_protocol(), Some(WsEvent::ControlAck(_))));
-  // Invalid UTF-8 Binary -> Protocol(Decode), Transport err, Close -> Closed.
+  // Invalid UTF-8 stays a protocol error; a terminal read error disconnects the session.
   assert!(sync_ws.next_event(None).unwrap_err().is_protocol());
+  let writes_before_error = sync_ws.transport().sent.len();
   assert!(sync_ws.next_event(None).unwrap_err().is_transport());
-  assert!(sync_ws.next_event(None).unwrap_err().is_closed());
-
-  // Send error and close error on SyncWsClient.
-  sync_ws.transport_mut().fail_send = true;
-  assert!(
-    sync_ws
-      .unsubscribe_with_codec([trade_stream.clone()], &SerdeJson)
-      .is_ok()
+  assert!(!sync_ws.session().is_connected());
+  assert_eq!(
+    sync_ws.next_event(None).unwrap(),
+    Some(WsClientEvent::Protocol(WsEvent::Disconnected))
   );
-  sync_ws.transport_mut().fail_close = true;
-  assert!(sync_ws.close().unwrap_err().is_transport());
+  assert!(sync_ws.next_event(None).unwrap_err().is_closed());
+  assert_eq!(sync_ws.subscribe([trade_stream.clone()]).unwrap(), None);
+  assert_eq!(sync_ws.flush_outbound().unwrap(), 0);
+  assert_eq!(sync_ws.transport().sent.len(), writes_before_error);
   let _ = sync_ws.into_transport();
+
+  // A fresh transport exercises a clean Close, independently of the failed read.
+  let mut sync_close = SyncWsClient::connect(
+    &MockWsConnector::new(vec![Ok(Some(WsFrame::Close))]),
+    &zero_opts,
+  )
+  .unwrap();
+  assert_eq!(
+    sync_close.next_event(None).unwrap(),
+    Some(WsClientEvent::Protocol(WsEvent::Connected))
+  );
+  assert!(sync_close.next_event(None).unwrap_err().is_closed());
+  assert_eq!(
+    sync_close.next_event(None).unwrap(),
+    Some(WsClientEvent::Protocol(WsEvent::Disconnected))
+  );
+
+  // A separate transport exercises failed sends and failed close handshakes.
+  let mut sync_error = SyncWsClient::connect(&MockWsConnector::new(vec![]), &zero_opts).unwrap();
+  sync_error.transport_mut().fail_send = true;
+  assert!(
+    sync_error
+      .subscribe_with_codec([trade_stream.clone()], &SerdeJson)
+      .unwrap_err()
+      .is_transport()
+  );
+  assert!(!sync_error.session().is_connected());
+  assert_eq!(sync_error.flush_outbound().unwrap(), 0);
+  sync_error.transport_mut().fail_close = true;
+  assert!(sync_error.close().unwrap_err().is_transport());
 
   // SyncWsClient with default timers exercising (Some, Some) and (None, Some) effective_timeout arms.
   let mut timed_ws = SyncWsClient::connect(
@@ -1164,7 +1192,6 @@ fn ws_options_targets_frames_codecs_errors_and_timers_coverage() {
     Ok(Some(WsFrame::Binary(raw_ticker.as_bytes().to_vec()))),
     Ok(Some(WsFrame::Binary(vec![0xff]))),
     Err(MockErr("async read boom")),
-    Ok(None),
   ]);
   let mut async_ws = block_on(AsyncWsClient::connect(
     &async_conn,
@@ -1203,10 +1230,34 @@ fn ws_options_targets_frames_codecs_errors_and_timers_coverage() {
   assert!(matches!(a_ev.as_protocol(), Some(WsEvent::MarketEvent(_))));
   assert!(async_ws.transport().sent.contains(&WsFrame::Pong(vec![7])));
   assert!(block_on(async_ws.next_event()).unwrap_err().is_protocol());
+  let writes_before_error = async_ws.transport().sent.len();
   assert!(block_on(async_ws.next_event()).unwrap_err().is_transport());
+  assert!(!async_ws.session().is_connected());
+  assert_eq!(
+    block_on(async_ws.next_event()).unwrap(),
+    WsClientEvent::Protocol(WsEvent::Disconnected)
+  );
   assert!(block_on(async_ws.next_event()).unwrap_err().is_closed());
+  assert_eq!(block_on(async_ws.subscribe([trade_stream])).unwrap(), None);
+  assert_eq!(block_on(async_ws.flush_outbound()).unwrap(), 0);
+  assert_eq!(async_ws.transport().sent.len(), writes_before_error);
   block_on(async_ws.close()).unwrap();
   assert!(async_ws.into_transport().closed);
+
+  let mut async_close = block_on(AsyncWsClient::connect(
+    &MockWsConnector::new(vec![Ok(None)]),
+    &zero_opts,
+  ))
+  .unwrap();
+  assert_eq!(
+    block_on(async_close.next_event()).unwrap(),
+    WsClientEvent::Protocol(WsEvent::Connected)
+  );
+  assert!(block_on(async_close.next_event()).unwrap_err().is_closed());
+  assert_eq!(
+    block_on(async_close.next_event()).unwrap(),
+    WsClientEvent::Protocol(WsEvent::Disconnected)
+  );
 
   // AsyncWsClient SendPing + KeepaliveListenKey + ReconnectRequired timers.
   let mut async_ka = block_on(AsyncWsClient::connect(
