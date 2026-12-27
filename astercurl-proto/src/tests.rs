@@ -1717,8 +1717,8 @@ mod serde_tests {
   fn futures_all_operations_encode_decode_and_validation() {
     use astercurl_types::{
       AggTradeId, ChaseOffsetType, IncomeType, NewOrderRespType, NonceWindow, PegPriceType,
-      PositionSide, StpMode, StrategyType, TradeId, WorkingType,
-      rest::futures::{StrategyOrderRequest, UpdateChaseRequest},
+      PositionSide, StpMode, StrategyType, TradeId, Utf8Bytes, WorkingType,
+      rest::futures::{StrategyId, StrategyOrderRequest, UpdateChaseRequest},
     };
 
     use crate::http::futures::{
@@ -2126,10 +2126,10 @@ mod serde_tests {
       Decimal::ONE,
       ChaseQuantityUnit::Base,
     )
-    .with_new_client_order_id(ClientOrderId::from("bad space"));
+    .with_client_strategy_id(Utf8Bytes::from_static("bad space"));
     assert!(matches!(
       PlaceChaseOrder::new(bad_chase_cid).encode(&codec),
-      Err(EncodeError::InvalidClientOrderId(_))
+      Err(EncodeError::InvalidParameter(_))
     ));
     let bad_chase_fee = ChaseOrderRequest::new(
       sym.clone(),
@@ -2142,8 +2142,7 @@ mod serde_tests {
       PlaceChaseOrder::new(bad_chase_fee).encode(&codec),
       Err(EncodeError::InvalidBuilderFee(_))
     ));
-    let chase_op = PlaceChaseOrder::new(
-      ChaseOrderRequest::new(
+    let chase_request = ChaseOrderRequest::new(
         sym.clone(),
         OrderSide::Buy,
         Decimal::ONE,
@@ -2154,12 +2153,11 @@ mod serde_tests {
       .with_chase_offset(Decimal::from_str("0.5").unwrap())
       .with_max_chase_offset(Decimal::from_str("0.02").unwrap())
       .with_max_chase_offset_type(ChaseOffsetType::Percentage)
-      .with_new_client_order_id(ClientOrderId::from_static("chase-1"))
-      .with_stp_mode(StpMode::ExpireMaker)
-      .with_builder(builder.clone())
-      .with_fee_rate(Decimal::from_str("0.0005").unwrap())
-      .with_nonce_window(win),
-    );
+      .with_client_strategy_id(Utf8Bytes::from_static("chase-1"))
+      .with_nonce_window(win);
+    assert!(PlaceChaseOrder::new(chase_request.clone().with_stp_mode(StpMode::ExpireMaker)).encode(&codec).is_err());
+    assert!(PlaceChaseOrder::new(chase_request.clone().with_builder(builder.clone()).with_fee_rate(Decimal::from_str("0.0005").unwrap())).encode(&codec).is_err());
+    let chase_op = PlaceChaseOrder::new(chase_request);
     let chase_req = chase_op.encode(&codec).unwrap();
     assert!(
       core::str::from_utf8(chase_req.body().as_bytes())
@@ -2167,8 +2165,8 @@ mod serde_tests {
         .contains("maxChaseOffsetType=PERCENTAGE")
     );
     assert_eq!(
-      chase_op.decode(200, order_json, &codec).unwrap().order_id(),
-      OrderId::new(424_242)
+      chase_op.decode(200, br#"{"strategyId":12345,"clientStrategyId":"chase-1","symbol":"BTCUSDT","side":"BUY","positionSide":"LONG","quantity":"1","quantityUnit":"QUOTE","reduceOnly":true,"chaseOffset":"0.5","chaseOffsetType":"ABSOLUTE","maxChaseOffset":"0.02","maxChaseOffsetType":"PERCENTAGE","timeInForce":"GTX","strategyStatus":"NEW","bookTime":1747728000000,"updateTime":1747728000000}"#, &codec).unwrap().strategy_id(),
+      StrategyId::new(12_345)
     );
 
     assert!(
@@ -2176,24 +2174,24 @@ mod serde_tests {
         .encode(&codec)
         .is_err()
     );
-    let upd_chase_op = UpdateChaseOrder::new(
-      UpdateChaseRequest::new(sym.clone())
-        .with_order_id(OrderId::new(1))
-        .with_orig_client_order_id(ClientOrderId::from_static("chase-1"))
+    let upd_chase_request = UpdateChaseRequest::new(sym.clone())
+        .with_strategy_id(StrategyId::new(12_345))
+        .with_client_strategy_id(Utf8Bytes::from_static("chase-1"))
         .with_quantity(Decimal::TEN)
+        .with_quantity_unit(ChaseQuantityUnit::Quote)
         .with_chase_offset(Decimal::ONE)
         .with_max_chase_offset(Decimal::from(5_u32))
-        .with_max_chase_offset_type(ChaseOffsetType::Absolute)
-        .with_nonce_window(win),
-    );
+        .with_nonce_window(win);
+    assert!(UpdateChaseOrder::new(upd_chase_request.clone().with_max_chase_offset_type(ChaseOffsetType::Absolute)).encode(&codec).is_err());
+    let upd_chase_op = UpdateChaseOrder::new(upd_chase_request);
     let upd_chase_req = upd_chase_op.encode(&codec).unwrap();
     assert_eq!(upd_chase_req.path_and_query(), "/fapi/v3/updateChase");
     assert_eq!(
       upd_chase_op
-        .decode(200, order_json, &codec)
+        .decode(200, br#"{"strategyId":12345,"clientStrategyId":"chase-1","strategyType":"CHASE","strategyStatus":"WORKING","updateStatus":"SUCCESS","updateTime":1747728060000,"failureCode":0,"quantity":"10","executedQty":"0.050"}"#, &codec)
         .unwrap()
-        .order_id(),
-      OrderId::new(424_242)
+        .strategy_id(),
+      StrategyId::new(12_345)
     );
 
     assert!(

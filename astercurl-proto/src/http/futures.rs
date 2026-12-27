@@ -10,13 +10,12 @@ use astercurl_types::{
   rest::{
     builder::MAX_FUTURES_BUILDER_FEE_RATE,
     futures::{
-      AccountBalance, AccountInfo, AccountTrade, AggTrade, AssetLogo, BookTicker,
-      ChaseOrderRequest, CommissionRate, ExchangeInfo, FundingInfo, FundingRateRecord,
-      GuardedCancelOrderRequest, IncomePage, IncomeRecord, IndexReferences, Kline, LeverageBracket,
-      ListenKeyResponse, MmpConfig, ModifyOrderRequest, NewOrderRequest, OrderBook, OrderResponse,
-      PositionRisk, PremiumIndex, PriceTicker, PublicTrade, RemainingNotional, ServerTime,
-      StrategyOrderRequest, Ticker24hr, UpdateChaseRequest, WalletTransferRequest,
-      WalletTransferResponse,
+      AccountBalance, AccountInfo, AccountTrade, AggTrade, AssetLogo, BookTicker, CommissionRate,
+      ExchangeInfo, FundingInfo, FundingRateRecord, GuardedCancelOrderRequest, IncomePage,
+      IncomeRecord, IndexReferences, Kline, LeverageBracket, ListenKeyResponse, MmpConfig,
+      ModifyOrderRequest, NewOrderRequest, OrderBook, OrderResponse, PositionRisk, PremiumIndex,
+      PriceTicker, PublicTrade, RemainingNotional, ServerTime, StrategyOrderRequest, Ticker24hr,
+      WalletTransferRequest, WalletTransferResponse,
     },
   },
 };
@@ -37,8 +36,10 @@ use crate::{
 };
 
 mod batch;
+mod chase;
 
 pub use batch::{BatchOrderResponse, BatchOrderResult, BatchUnknownReason, UnknownBatchOrder};
+pub use chase::{PlaceChaseOrder, QueryChaseOrder, UpdateChaseOrder};
 
 fn futures_depth_weight(limit: Option<u32>) -> u32 {
   match limit.unwrap_or(500) {
@@ -1520,152 +1521,6 @@ impl HttpOperation for GetAllOrders {
       AuthRequirement::AgentSigned,
       5,
       true,
-    ))
-  }
-
-  fn decode<C: JsonCodec>(
-    &self,
-    status: u16,
-    body: &[u8],
-    codec: &C,
-  ) -> Result<Self::Response, DecodeError> {
-    decode_aster_response(status, body, codec)
-  }
-}
-
-/// `POST /fapi/v3/chase` — places a BBO-pegged auto-tracking Chase order.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
-#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
-pub struct PlaceChaseOrder {
-  /// Chase order request parameters.
-  request: ChaseOrderRequest,
-}
-
-impl HttpOperation for PlaceChaseOrder {
-  type Response = OrderResponse;
-
-  fn encode<C: JsonCodec>(&self, _codec: &C) -> Result<EncodedRequest, EncodeError> {
-    let req = &self.request;
-    if let Some(cid) = req.new_client_order_id()
-      && !cid.is_valid()
-    {
-      return Err(EncodeError::InvalidClientOrderId(
-        InvalidClientOrderIdError::new(),
-      ));
-    }
-    if let Some(fee_rate) = req.fee_rate()
-      && (fee_rate.is_negative() || fee_rate > MAX_FUTURES_BUILDER_FEE_RATE)
-    {
-      return Err(EncodeError::InvalidBuilderFee(InvalidBuilderFeeError::new(
-        fee_rate,
-        MAX_FUTURES_BUILDER_FEE_RATE,
-      )));
-    }
-    let mut q = QueryBuilder::new();
-    q.push_str("symbol", req.symbol().as_str());
-    q.push_str("side", req.side().as_str());
-    q.push_display("quantity", req.quantity());
-    q.push_str("quantityUnit", req.quantity_unit().as_str());
-    if let Some(ps) = req.position_side() {
-      q.push_str("positionSide", ps.as_str());
-    }
-    if let Some(ro) = req.reduce_only() {
-      q.push_bool("reduceOnly", ro);
-    }
-    if let Some(offset) = req.chase_offset() {
-      q.push_display("chaseOffset", offset);
-    }
-    if let Some(max_off) = req.max_chase_offset() {
-      q.push_display("maxChaseOffset", max_off);
-    }
-    if let Some(max_off_type) = req.max_chase_offset_type() {
-      q.push_str("maxChaseOffsetType", max_off_type.as_str());
-    }
-    if let Some(cid) = req.new_client_order_id() {
-      q.push_str("newClientOrderId", cid.as_str());
-    }
-    if let Some(stp) = req.stp_mode() {
-      q.push_str("stpMode", stp.as_str());
-    }
-    if let Some(builder) = req.builder() {
-      q.push_str("builder", builder.as_str());
-    }
-    if let Some(fee_rate) = req.fee_rate() {
-      q.push_display("feeRate", fee_rate);
-    }
-    if let Some(win) = req.nonce_window() {
-      q.push_u16("nonceWindow", win.as_millis());
-    }
-    Ok(EncodedRequest::new(
-      EndpointHost::FuturesRest,
-      HttpMethod::Post,
-      Utf8Bytes::from_static("/fapi/v3/chase"),
-      EncodedBody::FormUrlEncoded(q.into_query().into_bytes()),
-      AuthRequirement::AgentSigned,
-      1,
-      false,
-    ))
-  }
-
-  fn decode<C: JsonCodec>(
-    &self,
-    status: u16,
-    body: &[u8],
-    codec: &C,
-  ) -> Result<Self::Response, DecodeError> {
-    decode_aster_response(status, body, codec)
-  }
-}
-
-/// `POST /fapi/v3/updateChase` — updates parameters on an active Chase order.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
-#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
-pub struct UpdateChaseOrder {
-  /// Chase order modification parameters.
-  request: UpdateChaseRequest,
-}
-
-impl HttpOperation for UpdateChaseOrder {
-  type Response = OrderResponse;
-
-  fn encode<C: JsonCodec>(&self, _codec: &C) -> Result<EncodedRequest, EncodeError> {
-    let req = &self.request;
-    if req.order_id().is_none() && req.orig_client_order_id().is_none() {
-      return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
-        "orderId or origClientOrderId is required",
-      )));
-    }
-    let mut q = QueryBuilder::new();
-    q.push_str("symbol", req.symbol().as_str());
-    if let Some(id) = req.order_id() {
-      q.push_i64("orderId", id.get());
-    }
-    if let Some(cid) = req.orig_client_order_id() {
-      q.push_str("origClientOrderId", cid.as_str());
-    }
-    if let Some(qty) = req.quantity() {
-      q.push_display("quantity", qty);
-    }
-    if let Some(offset) = req.chase_offset() {
-      q.push_display("chaseOffset", offset);
-    }
-    if let Some(max_off) = req.max_chase_offset() {
-      q.push_display("maxChaseOffset", max_off);
-    }
-    if let Some(max_off_type) = req.max_chase_offset_type() {
-      q.push_str("maxChaseOffsetType", max_off_type.as_str());
-    }
-    if let Some(win) = req.nonce_window() {
-      q.push_u16("nonceWindow", win.as_millis());
-    }
-    Ok(EncodedRequest::new(
-      EndpointHost::FuturesRest,
-      HttpMethod::Post,
-      Utf8Bytes::from_static("/fapi/v3/updateChase"),
-      EncodedBody::FormUrlEncoded(q.into_query().into_bytes()),
-      AuthRequirement::AgentSigned,
-      1,
-      false,
     ))
   }
 

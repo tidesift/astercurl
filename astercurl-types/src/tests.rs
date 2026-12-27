@@ -1476,9 +1476,11 @@ mod serde_tests {
     assert_eq!(chase_req.quantity_unit(), ChaseQuantityUnit::Quote);
 
     let upd_chase: UpdateChaseRequest = serde_json::from_str(
-      r#"{"symbol":"BTCUSDT","orderId":424242,"chaseOffset":"1.0","maxChaseOffsetType":"ABSOLUTE"}"#,
+      r#"{"symbol":"BTCUSDT","strategyId":12345,"quantity":"0.200","quantityUnit":"BASE","chaseOffset":"1.0","maxChaseOffsetType":"ABSOLUTE"}"#,
     )
     .unwrap();
+    assert_eq!(upd_chase.strategy_id().unwrap().get(), 12_345);
+    assert_eq!(upd_chase.quantity_unit(), Some(ChaseQuantityUnit::Base));
     assert_eq!(
       upd_chase.max_chase_offset_type(),
       Some(ChaseOffsetType::Absolute)
