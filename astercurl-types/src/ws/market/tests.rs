@@ -49,7 +49,7 @@ fn combined_public_trade_preserves_hash_and_both_participants() {
   assert_eq!(trade.trade_id(), TradeId::new(128884613));
   assert_eq!(trade.quantity().to_string(), "0.297");
   assert_eq!(
-    trade.transaction_hash().as_str(),
+    trade.transaction_hash(),
     "0X0000000000000000000000000000000000000000000000000000000000000000"
   );
   assert_eq!(trade.participants().len(), 2);
