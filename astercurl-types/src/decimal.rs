@@ -41,12 +41,13 @@ impl Decimal {
     ))
   }
 
-  /// Parses an exact base-10 decimal string without silent precision rounding.
+  /// Parses plain or scientific base-10 notation without rounding.
+  ///
+  /// Fractional trailing zeroes are retained when the value fits, and removed only as needed to
+  /// represent it. Values that cannot be represented exactly are rejected.
   #[inline]
   pub fn from_str_exact(s: &str) -> Result<Self, ParseDecimalError> {
-    rust_decimal::Decimal::from_str_exact(s)
-      .map(Self)
-      .map_err(ParseDecimalError::new)
+    parse_exact(s).map(Self).map_err(ParseDecimalError::new)
   }
 
   /// Constructs a `Decimal` from a scaled signed integer (`unscaled * 10^-decimals`).
@@ -128,6 +129,137 @@ impl Decimal {
   pub fn checked_div(self, rhs: Self) -> Option<Self> {
     self.0.checked_div(rhs.0).map(Self)
   }
+}
+
+fn parse_exact(input: &str) -> Result<rust_decimal::Decimal, rust_decimal::Error> {
+  const MAX_MANTISSA: u128 = (1_u128 << 96) - 1;
+  const MAX_SCALE: i128 = 28;
+
+  let invalid = || rust_decimal::Error::from("invalid decimal syntax");
+  let (significand, exponent) = match input.find(['e', 'E']) {
+    Some(index) => (&input[..index], Some(&input[index + 1..])),
+    None => (input, None),
+  };
+  let (negative, significand) = match significand.as_bytes().first() {
+    Some(b'-') => (true, &significand[1..]),
+    Some(b'+') => (false, &significand[1..]),
+    _ => (false, significand),
+  };
+
+  let mut fractional_digits = 0_usize;
+  let mut digit_count = 0_usize;
+  let mut significant_digits = 0_usize;
+  let mut trailing_zeroes = 0_usize;
+  let mut point = false;
+  let mut saw_digit = false;
+  for byte in significand.bytes() {
+    match byte {
+      b'0'..=b'9' => {
+        saw_digit = true;
+        digit_count += 1;
+        fractional_digits += usize::from(point);
+        if byte != b'0' || significant_digits != 0 {
+          significant_digits += 1;
+          if byte == b'0' {
+            trailing_zeroes += 1;
+          } else {
+            trailing_zeroes = 0;
+          }
+        }
+      }
+      b'.' if !point => point = true,
+      b'_' if saw_digit => {}
+      _ => return Err(invalid()),
+    }
+  }
+  if !saw_digit {
+    return Err(invalid());
+  }
+
+  let exponent = if let Some(exponent) = exponent {
+    let (negative_exponent, digits) = match exponent.as_bytes().first() {
+      Some(b'-') => (true, &exponent[1..]),
+      Some(b'+') => (false, &exponent[1..]),
+      _ => (false, exponent),
+    };
+    if digits.is_empty() {
+      return Err(invalid());
+    }
+    let mut value = 0_i128;
+    for byte in digits.bytes() {
+      if !byte.is_ascii_digit() {
+        return Err(invalid());
+      }
+      value = value
+        .saturating_mul(10)
+        .saturating_add(i128::from(byte - b'0'));
+    }
+    if negative_exponent { -value } else { value }
+  } else {
+    0
+  };
+
+  let mut scale = (fractional_digits as i128).saturating_sub(exponent);
+  if significant_digits == 0 {
+    return Ok(rust_decimal::Decimal::from_parts(
+      0,
+      0,
+      0,
+      negative,
+      scale.clamp(0, MAX_SCALE) as u32,
+    ));
+  }
+
+  // Only trailing zeroes can be discarded without changing the value. First make the scale and
+  // significant-digit count fit, then check the 96-bit bound itself.
+  let trim = scale
+    .saturating_sub(MAX_SCALE)
+    .max((significant_digits as i128) - 29)
+    .max(0);
+  if trim > 0 && (trim > trailing_zeroes as i128 || trim > scale) {
+    return Err(rust_decimal::Error::Underflow);
+  }
+  scale -= trim;
+  let keep_digits = digit_count - trim as usize;
+  let mut seen_digits = 0_usize;
+  let mut mantissa = 0_u128;
+  for byte in significand.bytes() {
+    if byte.is_ascii_digit() {
+      if seen_digits < keep_digits {
+        mantissa = mantissa * 10 + u128::from(byte - b'0');
+      }
+      seen_digits += 1;
+    }
+  }
+  if mantissa > MAX_MANTISSA {
+    if scale <= 0 || trim == trailing_zeroes as i128 {
+      return Err(rust_decimal::Error::ExceedsMaximumPossibleValue);
+    }
+    mantissa /= 10;
+    scale -= 1;
+  }
+
+  if scale < 0 {
+    let zeroes = -scale;
+    if zeroes > MAX_SCALE {
+      return Err(rust_decimal::Error::ExceedsMaximumPossibleValue);
+    }
+    for _ in 0..zeroes {
+      if mantissa > MAX_MANTISSA / 10 {
+        return Err(rust_decimal::Error::ExceedsMaximumPossibleValue);
+      }
+      mantissa *= 10;
+    }
+    scale = 0;
+  }
+
+  Ok(rust_decimal::Decimal::from_parts(
+    mantissa as u32,
+    (mantissa >> 32) as u32,
+    (mantissa >> 64) as u32,
+    negative,
+    scale as u32,
+  ))
 }
 
 impl fmt::Display for Decimal {
@@ -256,3 +388,83 @@ const _: () = {
     }
   }
 };
+
+#[cfg(test)]
+mod tests {
+  use super::Decimal;
+  use std::string::ToString;
+
+  #[test]
+  fn exact_plain_and_scientific_values_preserve_scale() {
+    for (input, expected, scale) in [
+      ("0E-10", "0.0000000000", 10),
+      ("1.3E-7", "0.00000013", 8),
+      ("100.00", "100.00", 2),
+      ("1.00e+1", "10.0", 1),
+      ("1e+2", "100", 0),
+      ("1e-28", "0.0000000000000000000000000001", 28),
+      ("10e-29", "0.0000000000000000000000000001", 28),
+      (
+        "79228162514264337593543950335",
+        "79228162514264337593543950335",
+        0,
+      ),
+      (
+        "792281625142643375935439503350e-1",
+        "79228162514264337593543950335",
+        0,
+      ),
+      ("-1_000.00", "-1000.00", 2),
+      (
+        "0e-999999999999999999999999999999999",
+        "0.0000000000000000000000000000",
+        28,
+      ),
+      ("0e+999999999999999999999999999999999", "0", 0),
+    ] {
+      let decimal = Decimal::from_str_exact(input).unwrap();
+      assert_eq!(decimal.to_string(), expected, "{input}");
+      assert_eq!(decimal.scale(), scale, "{input}");
+      assert_eq!(input.parse::<Decimal>().unwrap(), decimal, "{input}");
+    }
+  }
+
+  #[test]
+  fn rejects_unrepresentable_and_invalid_values() {
+    for input in [
+      "1e-29",
+      "0.00000000000000000000000000001",
+      "79228162514264337593543950336",
+      "79228162514264337593543950336.0",
+      "1e999999999999999999999999999999999",
+      "1e-999999999999999999999999999999999",
+      "",
+      ".",
+      "1e",
+      "1e+",
+      "1e2e3",
+      "1.2.3",
+      "_1",
+      "1 2",
+    ] {
+      assert!(Decimal::from_str_exact(input).is_err(), "{input}");
+      assert!(input.parse::<Decimal>().is_err(), "{input}");
+    }
+  }
+
+  #[cfg(feature = "serde")]
+  #[test]
+  fn serde_requires_strings_and_uses_exact_parser() {
+    for (input, expected) in [
+      (r#""1.3E-7""#, "0.00000013"),
+      (r#""100.00""#, "100.00"),
+      (r#""10e-29""#, "0.0000000000000000000000000001"),
+    ] {
+      let value: Decimal = serde_json::from_str(input).unwrap();
+      assert_eq!(value.to_string(), expected);
+    }
+    for input in ["1", "1.25", r#""1e-29""#] {
+      assert!(serde_json::from_str::<Decimal>(input).is_err(), "{input}");
+    }
+  }
+}
