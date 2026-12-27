@@ -489,6 +489,420 @@ mod serde_tests {
   };
 
   #[test]
+  fn reset_mmp_uses_post_and_is_not_retry_safe() {
+    let req = ResetMmp::new(Symbol::from("BTCUSDT"))
+      .encode(&SerdeJson)
+      .unwrap();
+    assert_eq!(req.method(), HttpMethod::Post);
+    assert_eq!(req.path_and_query(), "/fapi/v3/mmpReset");
+    assert_eq!(req.body().as_bytes(), b"symbol=BTCUSDT");
+    assert!(!req.idempotent());
+  }
+
+  #[test]
+  fn set_mmp_accepts_true_and_rejects_false() {
+    let op = SetMmpConfig::new(MmpConfig::new(Symbol::from("BTCUSDT"), 5_000, 10_000));
+    assert_eq!(op.decode(200, b"true", &SerdeJson).unwrap(), Empty);
+    assert!(op.decode(200, b"false", &SerdeJson).is_err());
+    assert_eq!(op.decode(200, b"{}", &SerdeJson).unwrap(), Empty);
+  }
+
+  #[test]
+  fn reset_mmp_accepts_true_and_rejects_false() {
+    let op = ResetMmp::new(Symbol::from("BTCUSDT"));
+    assert_eq!(op.decode(200, b"true", &SerdeJson).unwrap(), Empty);
+    assert!(op.decode(200, b"false", &SerdeJson).is_err());
+    assert_eq!(op.decode(200, b"{}", &SerdeJson).unwrap(), Empty);
+  }
+
+  #[test]
+  fn get_mmp_accepts_single_matching_list_entry() {
+    let op = GetMmpConfig::new(Symbol::from("BTCUSDT"));
+    let config = op
+      .decode(
+        200,
+        br#"[{"symbol":"BTCUSDT","windowTimeInMilliseconds":5000,"frozenTimeInMilliseconds":10000}]"#,
+        &SerdeJson,
+      )
+      .unwrap();
+    assert_eq!(config.symbol(), &Symbol::from("BTCUSDT"));
+    assert_eq!(config.window_time_in_milliseconds(), 5_000);
+  }
+
+  #[test]
+  fn get_mmp_accepts_legacy_matching_object() {
+    let op = GetMmpConfig::new(Symbol::from("BTCUSDT"));
+    let config = op
+      .decode(
+        200,
+        br#"{"symbol":"BTCUSDT","windowTimeInMilliseconds":5000,"frozenTimeInMilliseconds":10000}"#,
+        &SerdeJson,
+      )
+      .unwrap();
+    assert_eq!(config.symbol(), &Symbol::from("BTCUSDT"));
+  }
+
+  #[test]
+  fn get_mmp_rejects_another_symbol_in_list() {
+    let op = GetMmpConfig::new(Symbol::from("BTCUSDT"));
+    assert!(op
+      .decode(
+        200,
+        br#"[{"symbol":"ETHUSDT","windowTimeInMilliseconds":5000,"frozenTimeInMilliseconds":10000}]"#,
+        &SerdeJson,
+      )
+      .is_err());
+  }
+
+  #[test]
+  fn get_mmp_rejects_another_symbol_in_object() {
+    let op = GetMmpConfig::new(Symbol::from("BTCUSDT"));
+    assert!(
+      op.decode(
+        200,
+        br#"{"symbol":"ETHUSDT","windowTimeInMilliseconds":5000,"frozenTimeInMilliseconds":10000}"#,
+        &SerdeJson,
+      )
+      .is_err()
+    );
+  }
+
+  #[test]
+  fn builder_pagination_uses_limit_query_parameter() {
+    let requests = [
+      GetApprovedBuilderUsers::new()
+        .with_page(2)
+        .with_page_size(37)
+        .encode(&SerdeJson)
+        .unwrap(),
+      GetBuilderCommissions::new()
+        .with_page(2)
+        .with_page_size(37)
+        .encode(&SerdeJson)
+        .unwrap(),
+      GetBuilderUserTrades::new()
+        .with_page(2)
+        .with_page_size(37)
+        .encode(&SerdeJson)
+        .unwrap(),
+    ];
+    for req in requests {
+      assert_eq!(
+        req.path_and_query().split_once('?').unwrap().1,
+        "page=2&limit=37"
+      );
+    }
+  }
+
+  fn assert_spot_stp_mode(mode: astercurl_types::StpMode, expected: &str) {
+    let req = PlaceSpotOrder::new(
+      SpotOrderRequest::new(Symbol::from("BTCUSDT"), OrderSide::Buy, OrderType::Limit)
+        .with_stp_mode(mode),
+    )
+    .encode(&SerdeJson)
+    .unwrap();
+    let body = core::str::from_utf8(req.body().as_bytes()).unwrap();
+    assert!(body.split('&').any(|part| part == expected), "{body}");
+    assert!(!body.split('&').any(|part| part.starts_with("stpMode=")));
+  }
+
+  #[test]
+  fn spot_stp_none_uses_numeric_mode() {
+    assert_spot_stp_mode(
+      astercurl_types::StpMode::None,
+      "selfTradingProtectionMode=1",
+    );
+  }
+
+  #[test]
+  fn spot_stp_expire_taker_uses_numeric_mode() {
+    assert_spot_stp_mode(
+      astercurl_types::StpMode::ExpireTaker,
+      "selfTradingProtectionMode=2",
+    );
+  }
+
+  #[test]
+  fn spot_stp_expire_maker_uses_numeric_mode() {
+    assert_spot_stp_mode(
+      astercurl_types::StpMode::ExpireMaker,
+      "selfTradingProtectionMode=4",
+    );
+  }
+
+  #[test]
+  fn spot_stp_expire_both_uses_numeric_mode() {
+    assert_spot_stp_mode(
+      astercurl_types::StpMode::ExpireBoth,
+      "selfTradingProtectionMode=8",
+    );
+  }
+
+  #[test]
+  fn spot_stp_is_omitted_when_absent() {
+    let req = PlaceSpotOrder::new(SpotOrderRequest::new(
+      Symbol::from("BTCUSDT"),
+      OrderSide::Buy,
+      OrderType::Limit,
+    ))
+    .encode(&SerdeJson)
+    .unwrap();
+    let body = core::str::from_utf8(req.body().as_bytes()).unwrap();
+    assert!(!body.contains("selfTradingProtectionMode="));
+    assert!(!body.contains("stpMode="));
+  }
+
+  #[test]
+  fn futures_stp_keeps_text_mode() {
+    let req = PlaceOrder::new(
+      NewOrderRequest::new(Symbol::from("BTCUSDT"), OrderSide::Buy, OrderType::Limit)
+        .with_stp_mode(astercurl_types::StpMode::ExpireTaker),
+    )
+    .encode(&SerdeJson)
+    .unwrap();
+    let body = core::str::from_utf8(req.body().as_bytes()).unwrap();
+    assert!(body.split('&').any(|part| part == "stpMode=EXPIRE_TAKER"));
+    assert!(!body.contains("selfTradingProtectionMode="));
+  }
+
+  #[test]
+  fn cancel_all_is_not_retry_safe() {
+    let req = CancelAllOpenOrders::new(Symbol::from("BTCUSDT"))
+      .encode(&SerdeJson)
+      .unwrap();
+    assert!(!req.idempotent());
+  }
+
+  #[test]
+  fn futures_cancel_retry_safety_depends_on_identifier() {
+    let symbol = Symbol::from("BTCUSDT");
+    let by_id = CancelOrder::new(symbol.clone()).with_order_id(OrderId::new(77));
+    assert!(by_id.encode(&SerdeJson).unwrap().idempotent());
+    let by_client = CancelOrder::new(symbol.clone())
+      .with_orig_client_order_id(ClientOrderId::from_static("client-77"));
+    assert!(!by_client.encode(&SerdeJson).unwrap().idempotent());
+    let both = CancelOrder::new(symbol)
+      .with_order_id(OrderId::new(77))
+      .with_orig_client_order_id(ClientOrderId::from_static("client-77"));
+    assert!(!both.encode(&SerdeJson).unwrap().idempotent());
+  }
+
+  #[test]
+  fn spot_cancel_retry_safety_depends_on_identifier() {
+    let symbol = Symbol::from("BTCUSDT");
+    let by_id = CancelSpotOrder::new(symbol.clone()).with_order_id(OrderId::new(77));
+    assert!(by_id.encode(&SerdeJson).unwrap().idempotent());
+    let by_client = CancelSpotOrder::new(symbol.clone())
+      .with_orig_client_order_id(ClientOrderId::from_static("client-77"));
+    assert!(!by_client.encode(&SerdeJson).unwrap().idempotent());
+    let both = CancelSpotOrder::new(symbol)
+      .with_order_id(OrderId::new(77))
+      .with_orig_client_order_id(ClientOrderId::from_static("client-77"));
+    assert!(!both.encode(&SerdeJson).unwrap().idempotent());
+  }
+
+  fn two_batch_orders() -> PlaceBatchOrders {
+    PlaceBatchOrders::new(vec![
+      NewOrderRequest::new(Symbol::from("BTCUSDT"), OrderSide::Buy, OrderType::Limit)
+        .with_new_client_order_id(ClientOrderId::from_static("batch-a")),
+      NewOrderRequest::new(Symbol::from("BTCUSDT"), OrderSide::Sell, OrderType::Limit)
+        .with_new_client_order_id(ClientOrderId::from_static("batch-b")),
+    ])
+  }
+
+  #[test]
+  fn batch_orders_decode_accepted_and_rejected_legs_in_order() {
+    let op = two_batch_orders();
+    let results = op.decode(
+      200,
+      br#"[{"orderId":424242,"symbol":"BTCUSDT","status":"NEW","clientOrderId":"batch-a","price":"95000.0","avgPrice":"0","origQty":"0.1","executedQty":"0","cumQuote":"0","timeInForce":"GTC","type":"LIMIT","reduceOnly":false,"side":"BUY","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"origType":"LIMIT","pegPriceType":"","stpMode":"","updateTime":1797007823100},{"code":-2022,"msg":"ReduceOnly Order is rejected."}]"#,
+      &SerdeJson,
+    ).unwrap();
+    assert_eq!(results.len(), 2);
+    assert!(matches!(&results[0], BatchOrderResult::Accepted(order)
+      if order.order_id() == OrderId::new(424_242) && order.client_order_id().as_str() == "batch-a"));
+    assert!(matches!(&results[1], BatchOrderResult::Rejected(error)
+      if error.code() == ErrorCode::REDUCE_ONLY_REJECT));
+    assert_eq!(
+      op.orders()[0].new_client_order_id().unwrap().as_str(),
+      "batch-a"
+    );
+    assert_eq!(
+      op.orders()[1].new_client_order_id().unwrap().as_str(),
+      "batch-b"
+    );
+  }
+
+  #[test]
+  fn batch_orders_reject_fewer_results_than_requests() {
+    assert!(
+      two_batch_orders()
+        .decode(200, br#"[{"code":-2022,"msg":"rejected"}]"#, &SerdeJson)
+        .is_err()
+    );
+  }
+
+  #[test]
+  fn batch_orders_reject_more_results_than_requests() {
+    assert!(
+      two_batch_orders()
+        .decode(
+          200,
+          br#"[{"code":-2022,"msg":"a"},{"code":-2022,"msg":"b"},{"code":-2022,"msg":"c"}]"#,
+          &SerdeJson,
+        )
+        .is_err()
+    );
+  }
+
+  #[test]
+  fn futures_cancel_decodes_order_without_avg_price() {
+    let op = CancelOrder::new(Symbol::from("BTCUSDT")).with_order_id(OrderId::new(283_194_212));
+    let order = op.decode(
+      200,
+      br#"{"orderId":283194212,"symbol":"BTCUSDT","status":"CANCELED","clientOrderId":"cancel-01","price":"95000.0","origQty":"0.1","executedQty":"0","cumQuote":"0","timeInForce":"GTC","type":"LIMIT","reduceOnly":false,"closePosition":false,"side":"BUY","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"origType":"LIMIT","pegPriceType":"","stpMode":"","updateTime":1797007823100}"#,
+      &SerdeJson,
+    ).unwrap();
+    assert_eq!(order.order_id(), OrderId::new(283_194_212));
+  }
+
+  #[test]
+  fn cancel_all_accepts_string_and_numeric_success_codes() {
+    let op = CancelAllOpenOrders::new(Symbol::from("BTCUSDT"));
+    for body in [
+      br#"{"code":"200","msg":"done"}"#.as_slice(),
+      br#"{"code":200,"msg":"done"}"#,
+    ] {
+      assert_eq!(op.decode(200, body, &SerdeJson).unwrap().code().get(), 200);
+    }
+  }
+
+  #[test]
+  fn cancel_all_preserves_api_error_in_success_http_response() {
+    let op = CancelAllOpenOrders::new(Symbol::from("BTCUSDT"));
+    let result = op.decode(200, br#"{"code":-2022,"msg":"rejected"}"#, &SerdeJson);
+    assert!(matches!(result, Err(DecodeError::Api(error)) if error.code().get() == -2022));
+  }
+
+  #[test]
+  fn ws_flat_error_without_id_is_reported() {
+    let mut session = WsSession::new(WsSessionConfig::new());
+    session.on_connected(0, &SerdeJson).unwrap();
+    assert_eq!(session.poll_event(), Some(WsEvent::Connected));
+    session
+      .on_text(r#"{"code":0,"msg":"Unknown property"}"#, 1, &SerdeJson)
+      .unwrap();
+    assert!(
+      matches!(session.poll_event(), Some(WsEvent::ServerError { id: None, error })
+      if error.code().get() == 0 && error.msg() == "Unknown property")
+    );
+  }
+
+  #[test]
+  fn ws_flat_error_clears_pending_subscription() {
+    let mut session = WsSession::new(WsSessionConfig::new());
+    session.on_connected(0, &SerdeJson).unwrap();
+    assert_eq!(session.poll_event(), Some(WsEvent::Connected));
+    let stream = WsStreamName::book_ticker(&Symbol::from("BTCUSDT"));
+    assert_eq!(session.subscribe([stream], &SerdeJson).unwrap(), Some(1));
+    session
+      .on_text(
+        r#"{"id":1,"code":2,"msg":"Invalid request"}"#,
+        1,
+        &SerdeJson,
+      )
+      .unwrap();
+    assert!(
+      matches!(session.poll_event(), Some(WsEvent::ServerError { id: Some(1), error })
+      if error.code().get() == 2 && error.msg() == "Invalid request")
+    );
+    session
+      .on_text(r#"{"id":1,"result":null}"#, 2, &SerdeJson)
+      .unwrap();
+    assert!(matches!(session.poll_event(), Some(WsEvent::ControlAck(_))));
+    assert!(session.confirmed_subscriptions().is_empty());
+  }
+
+  #[test]
+  fn ws_nested_errors_work_and_malformed_errors_are_rejected() {
+    let mut session = WsSession::new(WsSessionConfig::new());
+    session.on_connected(0, &SerdeJson).unwrap();
+    assert_eq!(session.poll_event(), Some(WsEvent::Connected));
+    session
+      .on_text(
+        r#"{"id":7,"error":{"code":-1000,"msg":"rejected"}}"#,
+        1,
+        &SerdeJson,
+      )
+      .unwrap();
+    assert!(
+      matches!(session.poll_event(), Some(WsEvent::ServerError { id: Some(7), error })
+      if error.code().get() == -1000)
+    );
+    for bad in [r#"{"id":1,"code":2}"#, r#"{"code":2,"msg":17}"#, "not-json"] {
+      assert!(session.on_text(bad, 2, &SerdeJson).is_err());
+    }
+  }
+
+  fn cross_symbol_depth_update() -> (L2BookState, WsDepthUpdate) {
+    let snapshot: OrderBook = SerdeJson
+      .decode_slice(br#"{"lastUpdateId":100,"bids":[["100","2"]],"asks":[]}"#)
+      .unwrap();
+    let delta: WsDepthUpdate = SerdeJson
+      .decode_slice(br#"{"E":1,"s":"ETHUSDT","U":101,"u":101,"pu":100,"b":[["100","0"]],"a":[]}"#)
+      .unwrap();
+    let mut book = L2BookState::new(Symbol::from("BTCUSDT"));
+    book.apply_snapshot(&snapshot);
+    (book, delta)
+  }
+
+  #[test]
+  fn futures_book_rejects_delta_for_another_symbol() {
+    let (mut book, delta) = cross_symbol_depth_update();
+    let before = book.clone();
+    assert_ne!(book.apply_futures_delta(&delta), DepthApplyOutcome::Applied);
+    assert_eq!(book, before);
+  }
+
+  #[test]
+  fn spot_book_rejects_delta_for_another_symbol() {
+    let (mut book, delta) = cross_symbol_depth_update();
+    let before = book.clone();
+    assert_ne!(book.apply_spot_delta(&delta), DepthApplyOutcome::Applied);
+    assert_eq!(book, before);
+  }
+
+  #[test]
+  fn book_rejects_snapshot_for_another_symbol() {
+    let (mut book, _) = cross_symbol_depth_update();
+    let before = book.clone();
+    let snapshot: OrderBook = SerdeJson
+      .decode_slice(br#"{"symbol":"ETHUSDT","lastUpdateId":200,"bids":[["150","9"]],"asks":[]}"#)
+      .unwrap();
+    book.apply_snapshot(&snapshot);
+    assert_eq!(book, before);
+  }
+
+  #[test]
+  fn mmp_empty_responses_reject_errors_and_unexpected_fields() {
+    fn check<O: HttpOperation<Response = Empty>>(op: &O) {
+      for body in [b"".as_slice(), b"null", b"{}", b"{  }"] {
+        assert_eq!(op.decode(200, body, &SerdeJson).unwrap(), Empty);
+      }
+      let error = op.decode(200, br#"{"code":-2022,"msg":"rejected"}"#, &SerdeJson);
+      assert!(matches!(error, Err(DecodeError::Api(response)) if response.code().get() == -2022));
+      assert!(op.decode(200, br#"{"oops":true}"#, &SerdeJson).is_err());
+      assert!(op.decode(200, b"[]", &SerdeJson).is_err());
+    }
+    check(&SetMmpConfig::new(MmpConfig::new(
+      Symbol::from("BTCUSDT"),
+      5_000,
+      10_000,
+    )));
+    check(&ResetMmp::new(Symbol::from("BTCUSDT")));
+  }
+
+  #[test]
   fn futures_rest_encode_decode_and_validation() {
     let codec = SerdeJson;
 
