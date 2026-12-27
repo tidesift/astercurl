@@ -2089,9 +2089,7 @@ impl HttpOperation for GetLeverageBrackets {
     match decode_aster_response(status, body, codec)? {
       BracketResponse::List(brackets) => Ok(brackets),
       BracketResponse::Single(bracket) if self.symbol.is_some() => {
-        let mut brackets = ThinVec::new();
-        brackets.push(bracket);
-        Ok(brackets)
+        Ok(ThinVec::from(std::vec![bracket]))
       }
       BracketResponse::Single(_) => Err(DecodeError::Json(JsonError::new(
         "unfiltered leverage brackets response must be a list",
