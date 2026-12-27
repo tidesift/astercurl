@@ -1185,7 +1185,7 @@ mod serde_tests {
         .encode(&codec)
         .unwrap()
         .method(),
-      HttpMethod::Delete
+      HttpMethod::Post
     );
     assert_eq!(
       WalletTransfer::new(WalletTransferRequest::new(

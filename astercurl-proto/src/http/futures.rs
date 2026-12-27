@@ -21,11 +21,15 @@ use astercurl_types::{
   },
 };
 use serde::{Deserialize, Serialize};
-use tidecurl_utils::{EncodedBody, HttpMethod, JsonCodec, QueryBuilder, utf8_from_string};
+use tidecurl_utils::{
+  EncodedBody, HttpMethod, JsonCodec, JsonError, QueryBuilder,
+  http::{is_success_status, trim_ascii_whitespace},
+  utf8_from_string,
+};
 use vitrina::View;
 
 use crate::{
-  error::{DecodeError, EncodeError},
+  error::{ApiErrorResponse, DecodeError, EncodeError},
   http::operation::{
     AuthRequirement, EncodedRequest, HttpOperation, decode_aster_empty, decode_aster_response,
   },
@@ -69,6 +73,35 @@ fn validate_futures_order(req: &NewOrderRequest) -> Result<(), EncodeError> {
   Ok(())
 }
 
+fn decode_mmp_empty<C: JsonCodec>(
+  status: u16,
+  body: &[u8],
+  codec: &C,
+) -> Result<Empty, DecodeError> {
+  if !is_success_status(status) {
+    return decode_aster_empty(status, body, codec);
+  }
+  let trimmed = trim_ascii_whitespace(body);
+  if trimmed.is_empty()
+    || trimmed == b"true"
+    || trimmed == b"null"
+    || matches!(trimmed, [b'{', inner @ .., b'}'] if trim_ascii_whitespace(inner).is_empty())
+  {
+    return Ok(Empty);
+  }
+  if let Ok(ack) = codec.decode_slice::<StatusAck>(trimmed)
+    && ack.code.get() < 0
+  {
+    return Err(DecodeError::Api(ApiErrorResponse::new(
+      status,
+      ApiError::new(ack.code, ack.msg),
+    )));
+  }
+  Err(DecodeError::Json(JsonError::new(
+    "unrecognized MMP acknowledgement",
+  )))
+}
+
 /// Per-leg outcome returned inside a `POST /fapi/v3/batchOrders` JSON array.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, View)]
 #[serde(untagged)]
@@ -87,10 +120,28 @@ pub enum BatchOrderResult {
 #[view(new(attrs(inline)), get(const, attrs(inline)))]
 pub struct StatusAck {
   /// Status code (typically `200`).
+  #[serde(deserialize_with = "deserialize_status_code")]
   code: ErrorCode,
   /// Server diagnostic status text.
   #[view(new(into), get(const = false))]
   msg: Utf8Bytes,
+}
+
+fn deserialize_status_code<'de, D: serde::Deserializer<'de>>(
+  deserializer: D,
+) -> Result<ErrorCode, D::Error> {
+  #[derive(Deserialize)]
+  #[serde(untagged)]
+  enum Code {
+    Number(i32),
+    String(std::string::String),
+  }
+
+  let code = match Code::deserialize(deserializer)? {
+    Code::Number(code) => code,
+    Code::String(code) => code.parse().map_err(serde::de::Error::custom)?,
+  };
+  Ok(ErrorCode::new(code))
 }
 
 /// `GET /fapi/v3/ping` — Futures V3 connectivity check.
@@ -2103,7 +2154,7 @@ impl HttpOperation for SetMmpConfig {
     body: &[u8],
     codec: &C,
   ) -> Result<Self::Response, DecodeError> {
-    decode_aster_empty(status, body, codec)
+    decode_mmp_empty(status, body, codec)
   }
 }
 
@@ -2138,11 +2189,30 @@ impl HttpOperation for GetMmpConfig {
     body: &[u8],
     codec: &C,
   ) -> Result<Self::Response, DecodeError> {
-    decode_aster_response(status, body, codec)
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum MmpResponse {
+      Object(MmpConfig),
+      List([MmpConfig; 1]),
+    }
+
+    let config = match decode_aster_response(status, body, codec)? {
+      MmpResponse::Object(config) | MmpResponse::List([config]) => config,
+    };
+    if !config
+      .symbol()
+      .as_str()
+      .eq_ignore_ascii_case(self.symbol.as_str())
+    {
+      return Err(DecodeError::Json(JsonError::new(
+        "MMP configuration symbol does not match request",
+      )));
+    }
+    Ok(config)
   }
 }
 
-/// `DELETE /fapi/v3/mmp` — resets a tripped Market Maker Protection freeze for a symbol.
+/// `POST /fapi/v3/mmpReset` — resets a tripped Market Maker Protection freeze for a symbol.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(new(const, attrs(inline)), get(const, attrs(inline)))]
 pub struct ResetMmp {
@@ -2158,12 +2228,12 @@ impl HttpOperation for ResetMmp {
     q.push_str("symbol", self.symbol.as_str());
     Ok(EncodedRequest::new(
       EndpointHost::FuturesRest,
-      HttpMethod::Delete,
-      utf8_from_string(q.finish("/fapi/v3/mmp")),
-      EncodedBody::Empty,
+      HttpMethod::Post,
+      Utf8Bytes::from_static("/fapi/v3/mmpReset"),
+      EncodedBody::FormUrlEncoded(q.into_query().into_bytes()),
       AuthRequirement::AgentSigned,
       1,
-      true,
+      false,
     ))
   }
 
@@ -2173,7 +2243,7 @@ impl HttpOperation for ResetMmp {
     body: &[u8],
     codec: &C,
   ) -> Result<Self::Response, DecodeError> {
-    decode_aster_empty(status, body, codec)
+    decode_mmp_empty(status, body, codec)
   }
 }
 
