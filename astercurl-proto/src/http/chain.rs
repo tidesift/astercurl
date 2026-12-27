@@ -71,7 +71,7 @@ impl HttpOperation for ModifyAccountPrivacy {
       Utf8Bytes::from_static("/aster-chain/v3/account/modify-status"),
       EncodedBody::FormUrlEncoded(q.into_query().into_bytes()),
       AuthRequirement::AgentSigned,
-      1,
+      5,
       false,
     ))
   }

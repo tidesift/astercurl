@@ -22,6 +22,15 @@ fn authorization() -> TransferAuthorization {
 }
 
 #[test]
+fn modify_account_privacy_has_documented_weight() {
+  for status in [AccountPrivacyStatus::Public, AccountPrivacyStatus::Private] {
+    let operation = ModifyAccountPrivacy::new(ModifyAccountPrivacyRequest::new(status));
+    assert_eq!(operation.encode(&SerdeJson).unwrap().weight(), 5);
+  }
+  assert_eq!(GetAccountPrivacy.encode(&SerdeJson).unwrap().weight(), 1);
+}
+
+#[test]
 fn mutations_are_not_repeatable() {
   let privacy = ModifyAccountPrivacy::new(ModifyAccountPrivacyRequest::new(
     AccountPrivacyStatus::Private,
