@@ -12,6 +12,9 @@ use crate::{
   ids::{Asset, ChainId, ClientTranId, TimestampMs, WalletAddress},
 };
 
+#[cfg(all(test, feature = "serde"))]
+mod tests;
+
 /// Maximum number of recipient legs permitted in a single `POST /aster-chain/v3/batch-transfer`
 /// request.
 pub const MAX_BATCH_TRANSFER_ITEMS: usize = 10;
@@ -20,7 +23,7 @@ pub const MAX_BATCH_TRANSFER_ITEMS: usize = 10;
 /// `POST /aster-chain/v3/account/modify-status`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct AccountPrivacy {
@@ -149,7 +152,7 @@ impl BatchTransferRequest {
 /// A single-transfer acknowledgement.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct ChainTransferReceipt {
@@ -192,7 +195,7 @@ pub struct ChainTransferReceipt {
 /// One item in an asynchronous batch acknowledgement.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct BatchTransferReceiptItem {
@@ -220,7 +223,7 @@ pub struct BatchTransferReceiptItem {
 /// Asynchronous batch acknowledgement; it does not establish settlement.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct BatchTransferReceipt {
@@ -254,7 +257,7 @@ pub struct BatchTransferReceipt {
 /// One item and its settlement details in batch history.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct BatchTransferHistoryItem {
@@ -332,7 +335,7 @@ pub struct BatchTransferHistoryItem {
 /// Historical L1 batch transfer record returned by `GET /aster-chain/v3/batch-transfer/history`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct BatchTransferHistory {
@@ -409,7 +412,7 @@ pub struct BatchTransferHistory {
 /// A page of batch transfer history.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct BatchTransferHistoryPage {
@@ -431,7 +434,7 @@ pub struct BatchTransferHistoryPage {
 /// Current staking position returned by `myStaking`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct StakingPosition {
@@ -478,7 +481,7 @@ pub struct StakingPosition {
 /// Claimable staking rewards, separate from the staked principal.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct ClaimableRewards {
@@ -511,7 +514,7 @@ pub struct ClaimableRewards {
 /// Multi-chain withdrawal fee estimate returned by `GET /api/v3/aster/withdraw/estimateFee`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct WithdrawFeeEstimate {
@@ -593,4 +596,141 @@ pub struct WithdrawFeeEstimate {
     )
   )]
   fee: Option<Decimal>,
+}
+
+#[cfg(feature = "serde")]
+mod object_deserialization {
+  use super::*;
+  use core::fmt;
+  use serde::{
+    Deserialize, Deserializer,
+    de::{MapAccess, Visitor, value::MapAccessDeserializer},
+  };
+
+  macro_rules! deserialize_object {
+    ($name:ident { $($(#[$attr:meta])* $field:ident: $ty:ty),* $(,)? }) => {
+      impl<'de> Deserialize<'de> for $name {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+          #[derive(Deserialize)]
+          #[serde(rename_all = "camelCase")]
+          #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+          struct Fields {
+            $($(#[$attr])* $field: $ty,)*
+          }
+
+          struct ObjectVisitor;
+
+          impl<'de> Visitor<'de> for ObjectVisitor {
+            type Value = $name;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+              formatter.write_str(concat!("a ", stringify!($name), " object"))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+              let fields = Fields::deserialize(MapAccessDeserializer::new(map))?;
+              Ok($name { $($field: fields.$field,)* })
+            }
+          }
+
+          deserializer.deserialize_map(ObjectVisitor)
+        }
+      }
+    };
+  }
+
+  deserialize_object!(AccountPrivacy {
+    user: Option<WalletAddress>,
+    status: AccountPrivacyStatus,
+    update_time: Option<TimestampMs>,
+  });
+
+  deserialize_object!(ChainTransferReceipt {
+    transfer_id: Utf8Bytes,
+    asset: Option<Asset>,
+    amount: Option<Decimal>,
+    to_address: Option<WalletAddress>,
+    timestamp: Option<TimestampMs>,
+    status: Option<Utf8Bytes>,
+  });
+
+  deserialize_object!(BatchTransferReceiptItem {
+    to_address: Option<WalletAddress>,
+    asset: Option<Asset>,
+    transfer_id: Option<Utf8Bytes>,
+  });
+
+  deserialize_object!(BatchTransferReceipt {
+    client_tran_id: Option<ClientTranId>,
+    status: Option<BatchTransferStatus>,
+    total_count: Option<u32>,
+    items: Option<ThinVec<BatchTransferReceiptItem>>,
+  });
+
+  deserialize_object!(BatchTransferHistoryItem {
+    transfer_id: Option<Utf8Bytes>,
+    to_address: Option<WalletAddress>,
+    asset: Option<Asset>,
+    amount: Option<Decimal>,
+    transfer_chain_id: Option<ChainId>,
+    success_amount: Option<Decimal>,
+    status: Option<BatchTransferStatus>,
+    error_code: Option<Utf8Bytes>,
+    error_msg: Option<Utf8Bytes>,
+    create_time: Option<TimestampMs>,
+    update_time: Option<TimestampMs>,
+  });
+
+  deserialize_object!(BatchTransferHistory {
+    client_tran_id: Option<ClientTranId>,
+    status: Option<BatchTransferStatus>,
+    create_time: Option<TimestampMs>,
+    update_time: Option<TimestampMs>,
+    total_count: Option<u32>,
+    success_count: Option<u32>,
+    fail_count: Option<u32>,
+    partial_count: Option<u32>,
+    processing_count: Option<u32>,
+    failed_items: Option<ThinVec<BatchTransferHistoryItem>>,
+    details: Option<ThinVec<BatchTransferHistoryItem>>,
+  });
+
+  deserialize_object!(BatchTransferHistoryPage {
+    total: Option<u64>,
+    rows: Option<ThinVec<BatchTransferHistory>>,
+  });
+
+  deserialize_object!(StakingPosition {
+    validator_address: Option<WalletAddress>,
+    stake_amount: Option<Decimal>,
+    period_code: Option<Utf8Bytes>,
+    start_time: Option<TimestampMs>,
+    end_time: Option<TimestampMs>,
+    status: Option<Utf8Bytes>,
+  });
+
+  deserialize_object!(ClaimableRewards {
+    claimable_amount: Option<Decimal>,
+    asset: Option<Asset>,
+    accrued_rewards: Option<Decimal>,
+    last_claim_time: Option<TimestampMs>,
+  });
+
+  deserialize_object!(WithdrawFeeEstimate {
+    chain_id: Option<ChainId>,
+    asset: Option<Asset>,
+    gas_limit: Option<u64>,
+    #[serde(default, with = "crate::utils::serde::opt_decimal_str_or_num")]
+    gas_price: Option<Decimal>,
+    #[serde(default, with = "crate::utils::serde::opt_decimal_str_or_num")]
+    native_price: Option<Decimal>,
+    #[serde(default, with = "crate::utils::serde::opt_decimal_str_or_num")]
+    token_price: Option<Decimal>,
+    #[serde(default, with = "crate::utils::serde::opt_decimal_str_or_num")]
+    gas_cost: Option<Decimal>,
+    #[serde(default, with = "crate::utils::serde::opt_decimal_str_or_num")]
+    gas_usd_value: Option<Decimal>,
+    #[serde(default, with = "crate::utils::serde::opt_decimal_str_or_num")]
+    fee: Option<Decimal>,
+  });
 }
