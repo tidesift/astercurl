@@ -99,8 +99,8 @@ pub trait HttpOperation {
   ) -> Result<Self::Response, DecodeError>;
 }
 
-/// Decodes a standard AsterDEX V3 JSON response body, mapping non-2xx `{"code": -XXXX, "msg": ...}`
-/// payloads to [`DecodeError::Api`] and unstructured non-2xx bodies to [`DecodeError::HttpStatus`].
+/// Decodes an AsterDEX response, recognizing negative `code` and `msg` errors before attempting
+/// the success type. Unstructured non-2xx bodies produce [`DecodeError::HttpStatus`].
 #[cfg(all(feature = "serde", any(feature = "std", feature = "alloc")))]
 #[cfg_attr(
   docsrs,
@@ -111,13 +111,22 @@ pub fn decode_aster_response<C: JsonCodec, T: DeserializeOwned>(
   body: &[u8],
   codec: &C,
 ) -> Result<T, DecodeError> {
+  // Error objects can carry additional fields even when strict response decoding is enabled.
+  #[derive(serde::Deserialize)]
+  struct ErrorEnvelope {
+    code: i32,
+    msg: Utf8Bytes,
+  }
+
+  let trimmed = trim_ascii_whitespace(body);
+  if !trimmed.is_empty()
+    && let Ok(error) = codec.decode_slice::<ErrorEnvelope>(trimmed)
+    && (!is_success_status(status) || error.code < 0)
+  {
+    let api_err = ApiError::new(error.code.into(), error.msg);
+    return Err(DecodeError::Api(ApiErrorResponse::new(status, api_err)));
+  }
   if !is_success_status(status) {
-    let trimmed = trim_ascii_whitespace(body);
-    if !trimmed.is_empty()
-      && let Ok(api_err) = codec.decode_slice::<ApiError>(trimmed)
-    {
-      return Err(DecodeError::Api(ApiErrorResponse::new(status, api_err)));
-    }
     return Err(DecodeError::HttpStatus(HttpStatusError::from_bytes(
       status, body,
     )));
@@ -126,7 +135,7 @@ pub fn decode_aster_response<C: JsonCodec, T: DeserializeOwned>(
 }
 
 /// Decodes a void AsterDEX V3 endpoint response, accepting empty bodies, `{}`, or `null` on HTTP
-/// 2xx while preserving structured [`DecodeError::Api`] decoding on non-2xx responses.
+/// 2xx while preserving structured [`DecodeError::Api`] decoding on any status.
 #[cfg(all(feature = "serde", any(feature = "std", feature = "alloc")))]
 #[cfg_attr(
   docsrs,

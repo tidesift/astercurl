@@ -20,6 +20,9 @@ use crate::{
   network::EndpointHost,
 };
 
+#[cfg(test)]
+mod tests;
+
 /// `GET /aster-chain/v3/account/status` — fetches the caller's Aster Chain account privacy mode.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Default)]
 pub struct GetAccountPrivacy;
@@ -70,7 +73,7 @@ impl HttpOperation for ModifyAccountPrivacy {
       EncodedBody::FormUrlEncoded(q.into_query().into_bytes()),
       AuthRequirement::AgentSigned,
       1,
-      true,
+      false,
     ))
   }
 
@@ -117,7 +120,7 @@ impl HttpOperation for SubmitChainTransfer {
       EncodedBody::FormUrlEncoded(q.into_query().into_bytes()),
       AuthRequirement::AgentSigned,
       5,
-      self.request.client_tran_id().is_some(),
+      false,
     ))
   }
 
@@ -131,7 +134,7 @@ impl HttpOperation for SubmitChainTransfer {
   }
 }
 
-/// `POST /aster-chain/v3/batch-transfer` — submits `1..=10` idempotent L1 recipient transfers.
+/// `POST /aster-chain/v3/batch-transfer` — submits `1..=10` L1 recipient transfers.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(new(const, attrs(inline)), get(const, attrs(inline)))]
 pub struct SubmitBatchTransfer {
@@ -167,7 +170,7 @@ impl HttpOperation for SubmitBatchTransfer {
       EncodedBody::FormUrlEncoded(q.into_query().into_bytes()),
       AuthRequirement::AgentSigned,
       5,
-      true,
+      false,
     ))
   }
 

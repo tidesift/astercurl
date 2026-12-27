@@ -37,6 +37,9 @@ fn spot_depth_weight(limit: Option<u32>) -> u32 {
   }
 }
 
+#[cfg(test)]
+mod tests;
+
 /// `GET /api/v3/ping` — Spot V3 connectivity check.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Default)]
 pub struct SpotPing;
@@ -671,7 +674,7 @@ impl HttpOperation for CancelSpotOrder {
       EncodedBody::Empty,
       AuthRequirement::AgentSigned,
       1,
-      self.orig_client_order_id.is_none(),
+      false,
     ))
   }
 
@@ -837,7 +840,7 @@ impl HttpOperation for CreateSpotListenKey {
       EncodedBody::Empty,
       AuthRequirement::AgentSigned,
       1,
-      true,
+      false,
     ))
   }
 
@@ -866,7 +869,7 @@ impl HttpOperation for KeepaliveSpotListenKey {
       EncodedBody::Empty,
       AuthRequirement::AgentSigned,
       1,
-      true,
+      false,
     ))
   }
 
@@ -895,7 +898,7 @@ impl HttpOperation for CloseSpotListenKey {
       EncodedBody::Empty,
       AuthRequirement::AgentSigned,
       1,
-      true,
+      false,
     ))
   }
 

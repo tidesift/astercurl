@@ -60,6 +60,46 @@ pub enum HttpClientError<E> {
   Decode(#[from] FailedResponse<DecodeError>),
 }
 
+/// What is known about the execution of a failed HTTP operation.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ExecutionDisposition {
+  /// The operation was refused locally before it was handed to the transport.
+  NotSent,
+  /// The operation may have executed; reconcile its outcome before trying again.
+  Unknown,
+  /// The venue returned a definite rejection in a structured API error.
+  Answer,
+}
+
+impl<E> HttpClientError<E> {
+  /// Classifies the execution outcome without discarding the error or any raw response.
+  ///
+  /// After transport handoff, missing or undecodable answers are uncertain. HTTP 503 and the
+  /// Aster execution-unknown codes remain uncertain even when the error body is structured.
+  pub fn disposition(&self) -> ExecutionDisposition {
+    match self {
+      Self::EndpointConfig(_)
+      | Self::Options(_)
+      | Self::Encode(_)
+      | Self::Signing(_)
+      | Self::MissingAgentSigner => ExecutionDisposition::NotSent,
+      Self::Transport(_) => ExecutionDisposition::Unknown,
+      Self::Decode(failure) => match failure.error() {
+        DecodeError::Api(error)
+          if failure.response().status_code() != 503 && !error.is_execution_unknown() =>
+        {
+          ExecutionDisposition::Answer
+        }
+        _ => ExecutionDisposition::Unknown,
+      },
+    }
+  }
+}
+
+#[cfg(all(test, feature = "serde"))]
+mod tests;
+
 /// Converts a protocol-layer [`EncodedRequest`] into a wire-ready [`RawHttpRequest`] targeting
 /// `endpoints`.
 ///
