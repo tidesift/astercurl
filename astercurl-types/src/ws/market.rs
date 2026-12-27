@@ -351,7 +351,7 @@ pub struct WsForceOrder {
   order: WsForceOrderData,
 }
 
-/// Incremental or partial L2 order book depth event (`"e": "depthUpdate"`).
+/// Incremental L2 order book depth event (`"e": "depthUpdate"`, `b` and `a` fields).
 ///
 /// On Futures V3, consecutive frames satisfy `next.prev_final_update_id == Some(prev.final_update_id)`
 /// (`pu == prev.u`), verified via [`WsDepthUpdate::chains_after`].
@@ -405,6 +405,84 @@ impl WsDepthUpdate {
   }
 }
 
+/// Spot limited-depth order book event (`"e": "depthUpdate"`, `bids` and `asks` fields).
+///
+/// Limited-depth events contain the requested top levels and are distinct from incremental
+/// updates. They must not be applied as changes to a full local book.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct WsSpotPartialDepth {
+  /// Event timestamp in Unix milliseconds (`E`).
+  #[cfg_attr(feature = "serde", serde(rename = "E"))]
+  event_time: TimestampMs,
+  /// Transaction timestamp in Unix milliseconds (`T`), when supplied.
+  #[cfg_attr(
+    feature = "serde",
+    serde(rename = "T", default, skip_serializing_if = "Option::is_none")
+  )]
+  transaction_time: Option<TimestampMs>,
+  /// Trading symbol (`s`).
+  #[cfg_attr(feature = "serde", serde(rename = "s"))]
+  symbol: Symbol,
+  /// First update identifier (`U`).
+  #[cfg_attr(feature = "serde", serde(rename = "U"))]
+  first_update_id: UpdateId,
+  /// Final update identifier (`u`).
+  #[cfg_attr(feature = "serde", serde(rename = "u"))]
+  final_update_id: UpdateId,
+  /// Final update identifier of the previous event (`pu`), when supplied.
+  #[cfg_attr(
+    feature = "serde",
+    serde(rename = "pu", default, skip_serializing_if = "Option::is_none")
+  )]
+  prev_final_update_id: Option<UpdateId>,
+  /// Limited bid levels as `[price, quantity]` pairs (`bids`).
+  #[view(get(const = false))]
+  bids: ThinVec<[Decimal; 2]>,
+  /// Limited ask levels as `[price, quantity]` pairs (`asks`).
+  #[view(get(const = false))]
+  asks: ThinVec<[Decimal; 2]>,
+}
+
+/// Public low-latency trade event (`"e": "tradepro"`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct WsPublicTradePro {
+  /// Event timestamp in Unix milliseconds (`E`).
+  #[cfg_attr(feature = "serde", serde(rename = "E"))]
+  event_time: TimestampMs,
+  /// Transaction timestamp in Unix milliseconds (`T`), when supplied.
+  #[cfg_attr(
+    feature = "serde",
+    serde(rename = "T", default, skip_serializing_if = "Option::is_none")
+  )]
+  transaction_time: Option<TimestampMs>,
+  /// Trading symbol (`s`).
+  #[cfg_attr(feature = "serde", serde(rename = "s"))]
+  symbol: Symbol,
+  /// Trade identifier (`t`).
+  #[cfg_attr(feature = "serde", serde(rename = "t"))]
+  trade_id: TradeId,
+  /// Trade price (`p`).
+  #[cfg_attr(feature = "serde", serde(rename = "p"))]
+  price: Decimal,
+  /// Trade quantity (`q`).
+  #[cfg_attr(feature = "serde", serde(rename = "q"))]
+  quantity: Decimal,
+  /// Transaction hash (`h`).
+  #[view(get(const = false))]
+  #[cfg_attr(feature = "serde", serde(rename = "h"))]
+  transaction_hash: Utf8Bytes,
+  /// Participant strings (`m`), ordered taker then maker in the documented response.
+  #[view(get(const = false))]
+  #[cfg_attr(feature = "serde", serde(rename = "m"))]
+  participants: ThinVec<Utf8Bytes>,
+}
+
 /// Discriminated union of all AsterDEX public market data WebSocket events (`"e"` tag).
 ///
 /// Deserializes seamlessly from raw `/ws/<stream>` frames, combined `/stream` envelopes
@@ -412,7 +490,7 @@ impl WsDepthUpdate {
 /// `serde_json::Value` regardless of JSON key ordering.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(is(attrs(inline)), unwrap(attrs(inline)), try_unwrap(attrs(inline)))]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(tag = "e"))]
 #[non_exhaustive]
 pub enum WsMarketEvent {
@@ -437,7 +515,67 @@ pub enum WsMarketEvent {
   /// Forced liquidation order (`"forceOrder"`).
   #[cfg_attr(feature = "serde", serde(rename = "forceOrder"))]
   ForceOrder(Box<WsForceOrder>),
-  /// Incremental or partial L2 depth update (`"depthUpdate"`).
+  /// Incremental L2 depth update (`"depthUpdate"`, `b` and `a` fields).
   #[cfg_attr(feature = "serde", serde(rename = "depthUpdate"))]
   DepthUpdate(WsDepthUpdate),
+  /// Spot limited-depth update (`"depthUpdate"`, `bids` and `asks` fields).
+  #[cfg_attr(feature = "serde", serde(rename = "depthUpdate"))]
+  SpotPartialDepth(WsSpotPartialDepth),
+  /// Public trade with transaction hash and participants (`"tradepro"`).
+  #[cfg_attr(feature = "serde", serde(rename = "tradepro"))]
+  TradePro(WsPublicTradePro),
 }
+
+#[cfg(feature = "serde")]
+impl<'de> Deserialize<'de> for WsMarketEvent {
+  fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+  where
+    D: serde::Deserializer<'de>,
+  {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum DepthWire {
+      Incremental(WsDepthUpdate),
+      SpotPartial(WsSpotPartialDepth),
+    }
+
+    #[derive(Deserialize)]
+    #[serde(tag = "e")]
+    enum Wire {
+      #[serde(rename = "aggTrade")]
+      AggTrade(WsAggTrade),
+      #[serde(rename = "markPriceUpdate")]
+      MarkPrice(WsMarkPrice),
+      #[serde(rename = "kline")]
+      Kline(Box<WsKline>),
+      #[serde(rename = "24hrMiniTicker")]
+      MiniTicker(WsMiniTicker),
+      #[serde(rename = "24hrTicker")]
+      Ticker(Box<WsTicker>),
+      #[serde(rename = "bookTicker")]
+      BookTicker(WsBookTicker),
+      #[serde(rename = "forceOrder")]
+      ForceOrder(Box<WsForceOrder>),
+      #[serde(rename = "depthUpdate")]
+      Depth(DepthWire),
+      #[serde(rename = "tradepro")]
+      TradePro(WsPublicTradePro),
+    }
+
+    Ok(match Wire::deserialize(deserializer)? {
+      Wire::AggTrade(value) => Self::AggTrade(value),
+      Wire::MarkPrice(value) => Self::MarkPrice(value),
+      Wire::Kline(value) => Self::Kline(value),
+      Wire::MiniTicker(value) => Self::MiniTicker(value),
+      Wire::Ticker(value) => Self::Ticker(value),
+      Wire::BookTicker(value) => Self::BookTicker(value),
+      Wire::ForceOrder(value) => Self::ForceOrder(value),
+      Wire::Depth(DepthWire::Incremental(value)) => Self::DepthUpdate(value),
+      Wire::Depth(DepthWire::SpotPartial(value)) => Self::SpotPartialDepth(value),
+      Wire::TradePro(value) => Self::TradePro(value),
+    })
+  }
+}
+
+#[cfg(all(test, feature = "serde"))]
+mod tests;

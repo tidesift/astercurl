@@ -358,10 +358,11 @@ async fn idle_next_event_preserves_disabled_keepalive_and_rollover_timers() {
       .await
       .is_err()
   );
-  let state = connector.0.lock().unwrap();
-  assert_eq!(state.reads, 1);
-  assert!(state.sent.is_empty());
-  drop(state);
+  {
+    let state = connector.0.lock().unwrap();
+    assert_eq!(state.reads, 1);
+    assert!(state.sent.is_empty());
+  }
 
   let keepalive = disabled.with_listen_key_keepalive_ms(10);
   let connector = MockConnector::default();

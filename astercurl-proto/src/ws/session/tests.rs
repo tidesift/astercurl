@@ -83,3 +83,50 @@ fn spot_user_updates_and_futures_order_updates_dispatch_separately() {
     matches!(session.poll_event(), Some(WsEvent::ServerError { id: Some(8), error }) if error.code().get() == -1000)
   );
 }
+
+#[test]
+fn depth_and_tradepro_streams_dispatch_without_changing_legacy_user_events() {
+  use astercurl_types::ws::WsMarketEvent;
+
+  let mut session = WsSession::new(WsSessionConfig::new());
+  session.on_connected(0, &SerdeJson).unwrap();
+  assert_eq!(session.poll_event(), Some(WsEvent::Connected));
+
+  let partial = r#"{"e":"depthUpdate","E":1,"T":1,"s":"BTCUSDT","U":100,"u":120,"pu":99,"bids":[["0.0024","10"]],"asks":[["0.0026","100"]]}"#;
+  session.on_text(partial, 1, &SerdeJson).unwrap();
+  assert!(
+    matches!(session.poll_event(), Some(WsEvent::MarketEvent(event)) if matches!(*event, WsMarketEvent::SpotPartialDepth(_)))
+  );
+
+  let incremental = r#"{"e":"depthUpdate","E":1,"T":1,"s":"BTCUSDT","U":100,"u":120,"pu":99,"b":[["5.4","10"]],"a":[["5.6","100"]]}"#;
+  session.on_text(incremental, 2, &SerdeJson).unwrap();
+  assert!(
+    matches!(session.poll_event(), Some(WsEvent::MarketEvent(event)) if matches!(*event, WsMarketEvent::DepthUpdate(_)))
+  );
+
+  let combined = r#"{"stream":"btcusdt@tradepro","data":{"e":"tradepro","E":1773751963081,"T":1773751963079,"s":"BTCUSDT","t":128884613,"p":"73685.5","q":"0.297","h":"0X0000000000000000000000000000000000000000000000000000000000000000","m":["taker","maker"]}}"#;
+  session.on_text(combined, 3, &SerdeJson).unwrap();
+  let Some(WsEvent::CombinedMarketEvent { stream, event }) = session.poll_event() else {
+    panic!("expected combined market event")
+  };
+  assert_eq!(stream.as_str(), "btcusdt@tradepro");
+  let WsMarketEvent::TradePro(trade) = *event else {
+    panic!("expected public trade")
+  };
+  assert_eq!(trade.trade_id().get(), 128884613);
+  assert_eq!(trade.participants().len(), 2);
+  assert_eq!(
+    trade.transaction_hash().as_str(),
+    "0X0000000000000000000000000000000000000000000000000000000000000000"
+  );
+
+  let legacy = r#"{"e":"tradepro","E":1,"s":"BTCUSDT","t":12,"p":"2.5","q":"3.0","m":true}"#;
+  session.on_text(legacy, 4, &SerdeJson).unwrap();
+  let Some(WsEvent::UserEvent(event)) = session.poll_event() else {
+    panic!("expected user trade")
+  };
+  let WsUserEvent::TradePro(trade) = *event else {
+    panic!("expected user trade")
+  };
+  assert_eq!(trade.is_maker(), Some(true));
+}

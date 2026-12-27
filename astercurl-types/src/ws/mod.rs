@@ -18,7 +18,7 @@ pub use control::{
 };
 pub use market::{
   WsAggTrade, WsBookTicker, WsDepthUpdate, WsForceOrder, WsForceOrderData, WsKline, WsKlineData,
-  WsMarkPrice, WsMarketEvent, WsMiniTicker, WsTicker,
+  WsMarkPrice, WsMarketEvent, WsMiniTicker, WsPublicTradePro, WsSpotPartialDepth, WsTicker,
 };
 pub use user::{
   WsAccountConfigUpdate, WsAccountLeverageConfig, WsAccountMultiAssetConfig, WsAccountUpdate,
