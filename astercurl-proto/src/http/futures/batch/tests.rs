@@ -166,6 +166,42 @@ fn mixed_acceptance_and_refusal_keep_their_positions() {
 }
 
 #[test]
+fn positional_or_nonnegative_error_rows_remain_unknown() {
+  let body = br#"[[-2022,"denied"],{"code":0,"msg":"ok"}]"#;
+  let response = orders().decode(200, body, &SerdeJson).unwrap();
+  assert_eq!(response.results().len(), 2);
+  for (index, client_id) in ["batch-a", "batch-b"].into_iter().enumerate() {
+    let BatchOrderResult::Unknown(unknown) = &response.results()[index] else {
+      panic!("unlabeled or nonnegative response must remain unknown");
+    };
+    assert_eq!(unknown.reason(), BatchUnknownReason::Incomplete);
+    assert_eq!(
+      unknown.request_client_order_id().unwrap().as_str(),
+      client_id
+    );
+    assert!(unknown.error().is_none());
+  }
+  assert_eq!(response.raw_body(), body);
+
+  let body = br#"[{"code":-2022},{"code":-2022,"msg":null}]"#;
+  let response = orders().decode(200, body, &SerdeJson).unwrap();
+  assert!(response.results().iter().all(BatchOrderResult::is_unknown));
+  assert_eq!(response.raw_body(), body);
+
+  let body = br#"[{"code":-2022,"msg":"denied","extra":23},{"code":-1007,"msg":"timeout"}]"#;
+  let response = orders().decode(200, body, &SerdeJson).unwrap();
+  assert!(
+    matches!(&response.results()[0], BatchOrderResult::Rejected(error) if error.code().get() == -2022)
+  );
+  assert!(
+    matches!(&response.results()[1], BatchOrderResult::Unknown(unknown)
+    if unknown.reason() == BatchUnknownReason::ExecutionUnknown
+      && unknown.error().unwrap().code().get() == -1007)
+  );
+  assert_eq!(response.raw_body(), body);
+}
+
+#[test]
 fn missing_result_is_unknown_and_keeps_the_submitted_id() {
   let body = br#"[{"code":-2022,"msg":"rejected"}]"#;
   let response = orders().decode(200, body, &SerdeJson).unwrap();

@@ -131,6 +131,12 @@ fn assert_error(
   assert_eq!(failure.response().status_code(), status);
   assert_eq!(failure.response().body(), body);
   assert_eq!(failure.response().headers()["x-request-id"], "trace-23");
+  if status == 200 && code.is_none() {
+    assert!(matches!(
+      failure.error(),
+      astercurl_proto::DecodeError::Json(_) | astercurl_proto::DecodeError::InvalidResponse(_)
+    ));
+  }
   if let Some(code) = code {
     let astercurl_proto::DecodeError::Api(api) = failure.error() else {
       panic!("expected a structured API error");
@@ -148,6 +154,18 @@ const CASES: &[(u16, &[u8], ExecutionDisposition, Option<i32>)] = &[
     Some(-2022),
   ),
   (
+    503,
+    br#"[-2022,"denied"]"#,
+    ExecutionDisposition::Unknown,
+    None,
+  ),
+  (
+    503,
+    br#"{"code":0,"msg":"ok"}"#,
+    ExecutionDisposition::Unknown,
+    None,
+  ),
+  (
     400,
     br#"{"code":-1006,"msg":"unknown"}"#,
     ExecutionDisposition::Unknown,
@@ -160,6 +178,54 @@ const CASES: &[(u16, &[u8], ExecutionDisposition, Option<i32>)] = &[
     Some(-1007),
   ),
   (200, b"[", ExecutionDisposition::Unknown, None),
+  (
+    200,
+    br#"[-2022,"denied"]"#,
+    ExecutionDisposition::Unknown,
+    None,
+  ),
+  (
+    200,
+    br#"{"code":-2022}"#,
+    ExecutionDisposition::Unknown,
+    None,
+  ),
+  (
+    200,
+    br#"{"code":"-2022"}"#,
+    ExecutionDisposition::Unknown,
+    None,
+  ),
+  (
+    200,
+    br#"{"code":-2147483649}"#,
+    ExecutionDisposition::Unknown,
+    None,
+  ),
+  (
+    200,
+    br#"{"code":"-2147483649"}"#,
+    ExecutionDisposition::Unknown,
+    None,
+  ),
+  (
+    200,
+    br#"{"code":"-2022","msg":null}"#,
+    ExecutionDisposition::Unknown,
+    None,
+  ),
+  (
+    200,
+    br#"{"code":-2022,"msg":42}"#,
+    ExecutionDisposition::Unknown,
+    None,
+  ),
+  (
+    200,
+    br#"{"code":"-2022","msg":"denied"}"#,
+    ExecutionDisposition::Answer,
+    Some(-2022),
+  ),
   (
     200,
     br#"{"code":-2022,"msg":"rejected","extra":23}"#,

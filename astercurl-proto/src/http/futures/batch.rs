@@ -1,14 +1,17 @@
 use std::{boxed::Box, vec::Vec};
 
 use astercurl_types::{
-  ApiError, ClientOrderId, OrderId,
+  ApiError, ClientOrderId, ErrorCode, OrderId, Utf8Bytes,
   rest::futures::{NewOrderRequest, OrderResponse},
 };
 use serde::{Deserialize, Serialize, Serializer, de::IgnoredAny, ser::SerializeMap};
 use tidecurl_utils::JsonCodec;
 use vitrina::View;
 
-use crate::{error::DecodeError, http::operation::decode_aster_response};
+use crate::{
+  error::DecodeError,
+  http::operation::{Named, decode_aster_response},
+};
 
 pub(super) struct WireOrder<'a>(pub(super) &'a NewOrderRequest);
 
@@ -139,18 +142,27 @@ struct PartialOrder {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BatchError {
+  code: ErrorCode,
+  msg: Utf8Bytes,
+  order_id: Option<OrderId>,
+  client_order_id: Option<ClientOrderId>,
+}
+
+#[derive(Deserialize)]
 #[serde(untagged)]
 enum WireResult {
-  Accepted(Box<OrderResponse>),
-  Rejected(ApiError),
-  Partial(PartialOrder),
+  Error(Named<BatchError>),
+  Accepted(Named<Box<OrderResponse>>),
+  Partial(Named<PartialOrder>),
   Other(IgnoredAny),
 }
 
 impl WireResult {
   fn into_outcome(self, request_client_order_id: Option<ClientOrderId>) -> BatchOrderResult {
     match self {
-      Self::Accepted(order) => {
+      Self::Accepted(Named(order)) => {
         if request_client_order_id
           .as_ref()
           .is_some_and(|id| id != order.client_order_id())
@@ -166,17 +178,28 @@ impl WireResult {
           BatchOrderResult::Accepted(order)
         }
       }
-      Self::Rejected(error) if error.code().is_execution_unknown() => {
-        BatchOrderResult::Unknown(UnknownBatchOrder {
-          reason: BatchUnknownReason::ExecutionUnknown,
-          request_client_order_id,
-          response_order_id: None,
-          response_client_order_id: None,
-          error: Some(error),
-        })
+      Self::Error(Named(error)) => {
+        if error.code.is_execution_unknown() {
+          BatchOrderResult::Unknown(UnknownBatchOrder {
+            reason: BatchUnknownReason::ExecutionUnknown,
+            request_client_order_id,
+            response_order_id: error.order_id,
+            response_client_order_id: error.client_order_id,
+            error: Some(ApiError::new(error.code, error.msg)),
+          })
+        } else if error.code.get() < 0 {
+          BatchOrderResult::Rejected(ApiError::new(error.code, error.msg))
+        } else {
+          BatchOrderResult::Unknown(UnknownBatchOrder {
+            reason: BatchUnknownReason::Incomplete,
+            request_client_order_id,
+            response_order_id: error.order_id,
+            response_client_order_id: error.client_order_id,
+            error: None,
+          })
+        }
       }
-      Self::Rejected(error) => BatchOrderResult::Rejected(error),
-      Self::Partial(partial) => BatchOrderResult::Unknown(UnknownBatchOrder {
+      Self::Partial(Named(partial)) => BatchOrderResult::Unknown(UnknownBatchOrder {
         reason: BatchUnknownReason::Incomplete,
         request_client_order_id,
         response_order_id: partial.order_id,

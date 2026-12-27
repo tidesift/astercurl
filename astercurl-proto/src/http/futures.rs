@@ -30,7 +30,8 @@ use vitrina::View;
 use crate::{
   error::{ApiErrorResponse, DecodeError, EncodeError},
   http::operation::{
-    AuthRequirement, EncodedRequest, HttpOperation, decode_aster_empty, decode_aster_response,
+    AuthRequirement, EncodedRequest, HttpOperation, Named, decode_aster_empty,
+    decode_aster_response,
   },
   network::{EndpointHost, MAX_BATCH_ORDERS},
 };
@@ -38,6 +39,9 @@ use crate::{
 mod batch;
 mod chase;
 mod strategy;
+
+#[cfg(test)]
+mod tests;
 
 pub use batch::{BatchOrderResponse, BatchOrderResult, BatchUnknownReason, UnknownBatchOrder};
 pub use chase::{PlaceChaseOrder, QueryChaseOrder, UpdateChaseOrder};
@@ -96,7 +100,7 @@ fn decode_mmp_empty<C: JsonCodec>(
   {
     return Ok(Empty);
   }
-  if let Ok(ack) = codec.decode_slice::<StatusAck>(trimmed)
+  if let Ok(Named(ack)) = codec.decode_slice::<Named<StatusAck>>(trimmed)
     && ack.code.get() < 0
   {
     return Err(DecodeError::Api(ApiErrorResponse::new(
@@ -1417,7 +1421,7 @@ impl HttpOperation for CancelAllOpenOrders {
     body: &[u8],
     codec: &C,
   ) -> Result<Self::Response, DecodeError> {
-    let ack: StatusAck = decode_aster_response(status, body, codec)?;
+    let Named(ack): Named<StatusAck> = decode_aster_response(status, body, codec)?;
     if ack.code.get() < 0 {
       return Err(DecodeError::Api(ApiErrorResponse::new(
         status,
@@ -2016,12 +2020,12 @@ impl HttpOperation for GetMmpConfig {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum MmpResponse {
-      Object(MmpConfig),
-      List([MmpConfig; 1]),
+      Object(Named<MmpConfig>),
+      List([Named<MmpConfig>; 1]),
     }
 
     let config = match decode_aster_response(status, body, codec)? {
-      MmpResponse::Object(config) | MmpResponse::List([config]) => config,
+      MmpResponse::Object(Named(config)) | MmpResponse::List([Named(config)]) => config,
     };
     if !config
       .symbol()
