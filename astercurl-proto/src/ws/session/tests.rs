@@ -116,7 +116,7 @@ fn depth_and_tradepro_streams_dispatch_without_changing_legacy_user_events() {
   assert_eq!(trade.trade_id().get(), 128884613);
   assert_eq!(trade.participants().len(), 2);
   assert_eq!(
-    trade.transaction_hash().as_str(),
+    trade.transaction_hash(),
     "0X0000000000000000000000000000000000000000000000000000000000000000"
   );
 
