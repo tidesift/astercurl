@@ -58,6 +58,27 @@ const A: &str = "0x1111111111111111111111111111111111111111";
 const B: &str = "0x2222222222222222222222222222222222222222";
 
 #[test]
+fn single_transfer_accepts_positive_amounts_beyond_batch_precision() {
+  let single = |amount: &str| {
+    SubmitChainTransfer::new(ChainTransferRequest::new(
+      WalletAddress::from(A),
+      Asset::from("USDT"),
+      Decimal::from_str_exact(amount).unwrap(),
+    ))
+  };
+  let encoded = single("1.000000001").encode(&SerdeJson).unwrap();
+  let body = core::str::from_utf8(encoded.body().as_bytes()).unwrap();
+  assert!(body.split('&').any(|part| part == "amount=1.000000001"));
+  assert!(single("0").encode(&SerdeJson).is_err());
+  assert!(single("-0.1").encode(&SerdeJson).is_err());
+  assert!(
+    batch(ThinVec::from(vec![item(A, "1.000000001")]))
+      .encode(&SerdeJson)
+      .is_err()
+  );
+}
+
+#[test]
 fn single_transfer_receipt_and_weight() {
   let op = SubmitChainTransfer::new(ChainTransferRequest::new(
     WalletAddress::from(A),

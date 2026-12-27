@@ -102,9 +102,9 @@ impl HttpOperation for SubmitChainTransfer {
         "transfer requires a valid recipient address and asset",
       )));
     }
-    if !self.request.amount().is_positive() || self.request.amount().scale() > 8 {
+    if !self.request.amount().is_positive() {
       return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
-        "amount must be positive and have at most 8 decimal places",
+        "amount must be positive",
       )));
     }
     if let Some(tran_id) = self.request.client_tran_id()
