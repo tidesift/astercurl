@@ -7,15 +7,15 @@ use astercurl_types::{Decimal, Symbol, UpdateId, rest::futures::OrderBook, ws::W
 use tidecurl_utils::L2Book;
 use vitrina::View;
 
-/// Result of attempting to apply an incremental [`WsDepthUpdate`] onto [`L2BookState`].
+/// Result of applying a snapshot or incremental [`WsDepthUpdate`] onto [`L2BookState`].
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
 #[view(view = copy, is(attrs(inline)))]
 pub enum DepthApplyOutcome {
-  /// Delta chained cleanly and updated the local L2 book.
+  /// Snapshot or chained delta updated the local L2 book.
   Applied,
   /// Delta preceded or duplicated the current snapshot/book sequence and was safely ignored.
   IgnoredStale,
-  /// Delta names a different symbol and was ignored without changing the book.
+  /// Snapshot or delta names a different symbol and was ignored without changing the book.
   #[view(skip(is))]
   IgnoredSymbol,
   /// Sequence discontinuity detected; caller must reset and re-fetch a fresh REST depth snapshot.
@@ -83,13 +83,16 @@ impl L2BookState {
     self.synced_first_delta = false;
   }
 
-  /// Replaces the local book with a REST depth snapshot, ignoring a mismatched labeled symbol.
-  pub fn apply_snapshot(&mut self, snapshot: &OrderBook) {
+  /// Replaces the local book with a REST depth snapshot.
+  ///
+  /// A mismatched labeled symbol returns [`DepthApplyOutcome::IgnoredSymbol`] without changing the
+  /// book. The caller must route snapshots that do not contain a symbol to the correct book.
+  pub fn apply_snapshot(&mut self, snapshot: &OrderBook) -> DepthApplyOutcome {
     if snapshot
       .symbol()
       .is_some_and(|symbol| !symbol.as_str().eq_ignore_ascii_case(self.symbol.as_str()))
     {
-      return;
+      return DepthApplyOutcome::IgnoredSymbol;
     }
     self.book.replace_snapshot(
       snapshot.bids().iter().map(|&[price, qty]| (price, qty)),
@@ -98,6 +101,7 @@ impl L2BookState {
     );
     self.last_update_id = Some(snapshot.last_update_id());
     self.synced_first_delta = false;
+    DepthApplyOutcome::Applied
   }
 
   /// Applies an AsterDEX Futures V3 incremental [`WsDepthUpdate`].
@@ -105,8 +109,8 @@ impl L2BookState {
   /// Enforces the AsterDEX Futures synchronization contract:
   /// 1. Deltas with `u <= last_update_id` are stale and ignored.
   /// 2. The first post-snapshot delta bridges the snapshot when `U <= last_update_id + 1 <= u`
-  ///    or when `pu <= last_update_id < u` (which happens when the snapshot landed on or after the
-  ///    symbol's previous update while global update IDs advanced on other symbols).
+  ///    or when `pu == last_update_id < u` (which permits global update IDs to advance on other
+  ///    symbols).
   /// 3. Every subsequent delta must satisfy `pu == prev.u` ([`WsDepthUpdate::chains_after`]).
   ///
   /// On a sequence gap, the book is cleared and reset so stale liquidity can never be served.
@@ -129,7 +133,7 @@ impl L2BookState {
       let bridges_by_range = delta.first_update_id().get() <= prev.get().saturating_add(1);
       let bridges_by_pu = delta
         .prev_final_update_id()
-        .is_some_and(|pu| pu.get() <= prev.get());
+        .is_some_and(|pu| pu.get() == prev.get());
       if !bridges_by_range && !bridges_by_pu {
         self.reset();
         return DepthApplyOutcome::SequenceGap {
@@ -160,7 +164,7 @@ impl L2BookState {
   ///
   /// AsterDEX Spot depth streams emit `pu` and use global update IDs across symbols, so when `pu`
   /// is present the first delta bridges the snapshot via `U <= last_update_id + 1 <= u` or
-  /// `pu <= last_update_id < u`, and subsequent deltas chain via `pu == prev.u`. Feeds that omit
+  /// `pu == last_update_id < u`, and subsequent deltas chain via `pu == prev.u`. Feeds that omit
   /// `pu` fall back to contiguous `U == prev.u + 1` chaining.
   pub fn apply_spot_delta(&mut self, delta: &WsDepthUpdate) -> DepthApplyOutcome {
     if !delta
@@ -181,7 +185,7 @@ impl L2BookState {
       delta.first_update_id().get() <= next_expected
         || delta
           .prev_final_update_id()
-          .is_some_and(|pu| pu.get() <= prev.get())
+          .is_some_and(|pu| pu.get() == prev.get())
     } else if delta.prev_final_update_id().is_some() {
       delta.chains_after(prev)
     } else {
@@ -247,3 +251,6 @@ impl L2BookState {
     self.book.top_asks(depth)
   }
 }
+
+#[cfg(all(test, feature = "serde"))]
+mod tests;
