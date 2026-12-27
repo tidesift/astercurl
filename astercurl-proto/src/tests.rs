@@ -784,11 +784,15 @@ mod serde_tests {
       br#"[{"orderId":424242,"symbol":"BTCUSDT","status":"NEW","clientOrderId":"batch-a","price":"95000.0","avgPrice":"0","origQty":"0.1","executedQty":"0","cumQuote":"0","timeInForce":"GTC","type":"LIMIT","reduceOnly":false,"side":"BUY","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"origType":"LIMIT","pegPriceType":"","stpMode":"","updateTime":1797007823100},{"code":-2022,"msg":"ReduceOnly Order is rejected."}]"#,
       &SerdeJson,
     ).unwrap();
-    assert_eq!(results.len(), 2);
-    assert!(matches!(&results[0], BatchOrderResult::Accepted(order)
-      if order.order_id() == OrderId::new(424_242) && order.client_order_id().as_str() == "batch-a"));
-    assert!(matches!(&results[1], BatchOrderResult::Rejected(error)
-      if error.code() == ErrorCode::REDUCE_ONLY_REJECT));
+    assert_eq!(results.results().len(), 2);
+    assert!(
+      matches!(&results.results()[0], BatchOrderResult::Accepted(order)
+      if order.order_id() == OrderId::new(424_242) && order.client_order_id().as_str() == "batch-a")
+    );
+    assert!(
+      matches!(&results.results()[1], BatchOrderResult::Rejected(error)
+      if error.code() == ErrorCode::REDUCE_ONLY_REJECT)
+    );
     assert_eq!(
       op.orders()[0].new_client_order_id().unwrap().as_str(),
       "batch-a"
@@ -800,25 +804,34 @@ mod serde_tests {
   }
 
   #[test]
-  fn batch_orders_reject_fewer_results_than_requests() {
+  fn batch_orders_preserve_known_and_missing_results() {
+    let body = br#"[{"code":-2022,"msg":"rejected"}]"#;
+    let response = two_batch_orders().decode(200, body, &SerdeJson).unwrap();
     assert!(
-      two_batch_orders()
-        .decode(200, br#"[{"code":-2022,"msg":"rejected"}]"#, &SerdeJson)
-        .is_err()
+      matches!(&response.results()[0], BatchOrderResult::Rejected(error) if error.code().get() == -2022)
     );
+    assert!(
+      matches!(&response.results()[1], BatchOrderResult::Unknown(unknown)
+      if unknown.reason().is_missing() && unknown.request_client_order_id().unwrap().as_str() == "batch-b")
+    );
+    assert_eq!(response.raw_body(), body);
   }
 
   #[test]
-  fn batch_orders_reject_more_results_than_requests() {
+  fn batch_orders_preserve_extra_results() {
+    let body = br#"[{"code":-2022,"msg":"a"},{"code":-2022,"msg":"b"},{"code":-2022,"msg":"c"}]"#;
+    let response = two_batch_orders().decode(200, body, &SerdeJson).unwrap();
+    assert_eq!(response.results().len(), 2);
     assert!(
-      two_batch_orders()
-        .decode(
-          200,
-          br#"[{"code":-2022,"msg":"a"},{"code":-2022,"msg":"b"},{"code":-2022,"msg":"c"}]"#,
-          &SerdeJson,
-        )
-        .is_err()
+      matches!(&response.results()[0], BatchOrderResult::Rejected(error) if error.msg() == "a")
     );
+    assert!(
+      matches!(&response.results()[1], BatchOrderResult::Rejected(error) if error.msg() == "b")
+    );
+    assert!(
+      matches!(&response.extra_results()[0], BatchOrderResult::Rejected(error) if error.msg() == "c")
+    );
+    assert_eq!(response.raw_body(), body);
   }
 
   #[test]
@@ -1124,9 +1137,9 @@ mod serde_tests {
         &codec,
       )
       .unwrap();
-    assert_eq!(batch_resp.len(), 1);
+    assert_eq!(batch_resp.results().len(), 1);
     assert!(matches!(
-      &batch_resp[0],
+      &batch_resp.results()[0],
       BatchOrderResult::Rejected(err) if err.code() == ErrorCode::MARGIN_NOT_SUFFICIENT
     ));
 
@@ -1993,7 +2006,7 @@ mod serde_tests {
       "activationPrice=11",
       "callbackRate=0.5",
       "workingType=MARK_PRICE",
-      "priceProtect=true",
+      "priceProtect=TRUE",
       "newOrderRespType=RESULT",
       "pegPriceType=QUEUE_1",
       "stpMode=EXPIRE_BOTH",

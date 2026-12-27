@@ -1,7 +1,7 @@
 //! Futures V3 (`/fapi/v3/*`) public market data, orders, batch orders, Chase, Strategy, Guarded
 //! Cancel, MMP, account, wallet transfer, and listen-key REST operations.
 
-use std::{boxed::Box, vec::Vec};
+use std::vec::Vec;
 
 use astercurl_types::{
   AggTradeId, ApiError, ClientOrderId, ClientTranId, Empty, ErrorCode, IncomeType,
@@ -35,6 +35,10 @@ use crate::{
   },
   network::{EndpointHost, MAX_BATCH_ORDERS},
 };
+
+mod batch;
+
+pub use batch::{BatchOrderResponse, BatchOrderResult, BatchUnknownReason, UnknownBatchOrder};
 
 fn futures_depth_weight(limit: Option<u32>) -> u32 {
   match limit.unwrap_or(500) {
@@ -100,17 +104,6 @@ fn decode_mmp_empty<C: JsonCodec>(
   Err(DecodeError::Json(JsonError::new(
     "unrecognized MMP acknowledgement",
   )))
-}
-
-/// Per-leg outcome returned inside a `POST /fapi/v3/batchOrders` JSON array.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, View)]
-#[serde(untagged)]
-#[view(is(attrs(inline)), unwrap(attrs(inline)), try_unwrap(attrs(inline)))]
-pub enum BatchOrderResult {
-  /// Leg accepted and placed.
-  Accepted(Box<OrderResponse>),
-  /// Leg rejected with an AsterDEX error code and message.
-  Rejected(ApiError),
 }
 
 /// Generic `{ "code": 200, "msg": "..." }` status acknowledgement returned by bulk-cancel
@@ -1069,7 +1062,7 @@ impl HttpOperation for PlaceOrder {
       q.push_str("workingType", wt.as_str());
     }
     if let Some(pp) = req.price_protect() {
-      q.push_bool("priceProtect", pp);
+      q.push_str("priceProtect", if pp { "TRUE" } else { "FALSE" });
     }
     if let Some(rt) = req.new_order_resp_type() {
       q.push_str("newOrderRespType", rt.as_str());
@@ -1120,7 +1113,7 @@ pub struct PlaceBatchOrders {
 }
 
 impl HttpOperation for PlaceBatchOrders {
-  type Response = ThinVec<BatchOrderResult>;
+  type Response = BatchOrderResponse;
 
   fn encode<C: JsonCodec>(&self, codec: &C) -> Result<EncodedRequest, EncodeError> {
     let count = self.orders.len();
@@ -1133,10 +1126,26 @@ impl HttpOperation for PlaceBatchOrders {
     for leg in &self.orders {
       validate_futures_order(leg)?;
     }
-    let json = codec.encode_vec(&self.orders)?;
-    let json_str = core::str::from_utf8(&json).unwrap_or("[]");
+    let nonce_window = self.orders[0].nonce_window();
+    if self
+      .orders
+      .iter()
+      .any(|leg| leg.nonce_window() != nonce_window)
+    {
+      return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
+        "all batch orders must specify the same nonceWindow, or all omit it",
+      )));
+    }
+    let wire_orders: Vec<_> = self.orders.iter().map(batch::WireOrder).collect();
+    let json = codec.encode_vec(&wire_orders)?;
+    let json_str = core::str::from_utf8(&json).map_err(|_| {
+      EncodeError::InvalidParameter(Utf8Bytes::from_static("JSON codec returned non-UTF-8"))
+    })?;
     let mut q = QueryBuilder::new();
     q.push_str("batchOrders", json_str);
+    if let Some(window) = nonce_window {
+      q.push_u16("nonceWindow", window.as_millis());
+    }
     Ok(EncodedRequest::new(
       EndpointHost::FuturesRest,
       HttpMethod::Post,
@@ -1154,13 +1163,7 @@ impl HttpOperation for PlaceBatchOrders {
     body: &[u8],
     codec: &C,
   ) -> Result<Self::Response, DecodeError> {
-    let results: ThinVec<BatchOrderResult> = decode_aster_response(status, body, codec)?;
-    if results.len() != self.orders.len() {
-      return Err(DecodeError::Json(JsonError::new(
-        "batch order response count does not match request",
-      )));
-    }
-    Ok(results)
+    batch::decode(&self.orders, status, body, codec)
   }
 }
 
