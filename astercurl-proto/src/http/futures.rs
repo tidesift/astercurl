@@ -1352,6 +1352,7 @@ impl HttpOperation for GuardedCancelOrder {
     }
     let mut q = QueryBuilder::new();
     q.push_str("symbol", req.symbol().as_str());
+    q.push_u64("nonce", req.original_nonce().get());
     if let Some(id) = req.order_id() {
       q.push_i64("orderId", id.get());
     }

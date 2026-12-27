@@ -10,7 +10,7 @@ use core::fmt;
 #[cfg(any(feature = "std", feature = "alloc"))]
 use std::{
   collections::{BTreeMap, VecDeque},
-  string::String,
+  string::{String, ToString},
   vec::Vec,
 };
 
@@ -150,6 +150,8 @@ pub struct NonceExhausted;
 
 #[cfg(all(test, any(feature = "std", feature = "alloc")))]
 mod nonce_tests;
+#[cfg(all(test, any(feature = "std", feature = "alloc")))]
+mod signing_tests;
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 impl NonceTracker {
@@ -236,6 +238,9 @@ pub trait AgentSigner {
 
 /// Builds the canonical lexicographically sorted `k=v&...` signing string from `(key, value)`
 /// pairs plus `user`, `signer`, `nonce`, and optional `nonceWindow`.
+///
+/// Supply unescaped parameter names and already URL-encoded values. A request deadline
+/// is retained when no signing deadline is supplied. Conflicting values are rejected.
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 pub fn build_canonical_v3_msg(
@@ -243,23 +248,72 @@ pub fn build_canonical_v3_msg(
   creds: &AgentCredentials,
   nonce: NonceUs,
   nonce_window: Option<NonceWindow>,
-) -> Utf8Bytes {
-  use core::fmt::Write as _;
+) -> Result<Utf8Bytes, SigningError> {
+  canonical_agent_params(params, creds, nonce, nonce_window, false).map(|(msg, _)| msg)
+}
 
-  let mut sorted: BTreeMap<&str, String> = BTreeMap::new();
-  for (k, v) in params {
-    sorted.insert(k.as_str(), v.clone());
+#[cfg(any(feature = "std", feature = "alloc"))]
+fn canonical_agent_params(
+  params: &[(String, String)],
+  creds: &AgentCredentials,
+  nonce: NonceUs,
+  nonce_window: Option<NonceWindow>,
+  require_original_nonce: bool,
+) -> Result<(Utf8Bytes, Option<NonceWindow>), SigningError> {
+  let mut sorted = BTreeMap::new();
+  for (key, value) in params {
+    if key.is_empty()
+      || key == "signature"
+      || key.contains(['&', '=', '%', '+', '#'])
+      || value.contains(['&', '#'])
+    {
+      return Err(SigningError::InvalidParameters);
+    }
+    if let Some(previous) = sorted.insert(key.as_str(), value.as_str())
+      && previous != value.as_str()
+    {
+      return Err(match key.as_str() {
+        "nonce" => SigningError::ConflictingNonce,
+        "nonceWindow" => SigningError::ConflictingNonceWindow,
+        _ => SigningError::InvalidParameters,
+      });
+    }
   }
-  sorted.insert("user", String::from(creds.user().as_str()));
-  sorted.insert("signer", String::from(creds.signer().as_str()));
-  let mut nonce_str = String::new();
-  let _ = write!(nonce_str, "{}", nonce.get());
-  sorted.insert("nonce", nonce_str);
-  if let Some(window) = nonce_window {
-    let mut win_str = String::new();
-    let _ = write!(win_str, "{}", window.as_millis());
-    sorted.insert("nonceWindow", win_str);
+
+  for (key, value) in [
+    ("user", creds.user().as_str()),
+    ("signer", creds.signer().as_str()),
+  ] {
+    if sorted.insert(key, value).is_some_and(|old| old != value) {
+      return Err(SigningError::InvalidParameters);
+    }
   }
+  let nonce_text = nonce.get().to_string();
+  match sorted.get("nonce") {
+    Some(&value) if value != nonce_text.as_str() => return Err(SigningError::ConflictingNonce),
+    None if require_original_nonce => return Err(SigningError::MissingOriginalNonce),
+    _ => {}
+  }
+  sorted.entry("nonce").or_insert(&nonce_text);
+
+  let window_text = nonce_window.map(|window| window.as_millis().to_string());
+  let resolved_window = if let Some(&value) = sorted.get("nonceWindow") {
+    let window = value
+      .parse::<u16>()
+      .ok()
+      .filter(|_| value.bytes().all(|byte| byte.is_ascii_digit()))
+      .and_then(|millis| NonceWindow::try_new(millis).ok())
+      .ok_or(SigningError::InvalidNonceWindow)?;
+    if nonce_window.is_some_and(|other| other != window) {
+      return Err(SigningError::ConflictingNonceWindow);
+    }
+    Some(window)
+  } else {
+    if let Some(value) = window_text.as_deref() {
+      sorted.insert("nonceWindow", value);
+    }
+    nonce_window
+  };
 
   let mut out = String::new();
   for (idx, (k, v)) in sorted.iter().enumerate() {
@@ -270,7 +324,7 @@ pub fn build_canonical_v3_msg(
     out.push('=');
     out.push_str(v);
   }
-  utf8_from_string(out)
+  Ok((utf8_from_string(out), resolved_window))
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -295,6 +349,9 @@ fn parse_query_pairs(query: &str) -> Vec<(String, String)> {
 /// For `GET` and `DELETE` requests, signed parameters live in the query string; for `POST` and
 /// `PUT` requests carrying a `FormUrlEncoded` or empty body, signed parameters are encoded in the
 /// `application/x-www-form-urlencoded` body.
+///
+/// Guarded cancellations require the placement nonce in the request and as the signing
+/// argument. Conflicting nonces or deadlines fail before the signer is called.
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 pub fn sign_agent_request(
@@ -311,14 +368,23 @@ pub fn sign_agent_request(
   };
 
   let body_query = match request.body() {
-    EncodedBody::FormUrlEncoded(bytes) => core::str::from_utf8(bytes).unwrap_or(""),
-    _ => "",
+    EncodedBody::FormUrlEncoded(bytes) => {
+      core::str::from_utf8(bytes).map_err(|_| SigningError::InvalidParameters)?
+    }
+    EncodedBody::Empty => "",
+    _ => return Err(SigningError::InvalidParameters),
   };
 
   let mut params = parse_query_pairs(existing_query);
   params.extend(parse_query_pairs(body_query));
 
-  let canonical_msg = build_canonical_v3_msg(&params, creds, nonce, nonce_window);
+  let (canonical_msg, nonce_window) = canonical_agent_params(
+    &params,
+    creds,
+    nonce,
+    nonce_window,
+    base_path == "/fapi/v3/guardedCancelOrder",
+  )?;
   let payload = V3SignPayload {
     domain: Eip712Domain::aster_v3(network),
     canonical_msg: canonical_msg.clone(),
@@ -334,11 +400,7 @@ pub fn sign_agent_request(
   signed_qs.push_str("&signature=");
   signed_qs.push_str(&percent_encode_unreserved(signature.as_str()));
 
-  let use_body = matches!(request.method(), HttpMethod::Post | HttpMethod::Put)
-    && matches!(
-      request.body(),
-      EncodedBody::Empty | EncodedBody::FormUrlEncoded(_)
-    );
+  let use_body = matches!(request.method(), HttpMethod::Post | HttpMethod::Put);
 
   let (new_pq, new_body) = if use_body {
     (
@@ -350,7 +412,7 @@ pub fn sign_agent_request(
     full.push_str(base_path);
     full.push('?');
     full.push_str(&signed_qs);
-    (utf8_from_string(full), request.body().clone())
+    (utf8_from_string(full), EncodedBody::Empty)
   };
 
   Ok(EncodedRequest::new(

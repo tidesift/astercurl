@@ -18,8 +18,8 @@ use crate::{
   },
   error::ErrorCode,
   ids::{
-    AggTradeId, Asset, ClientOrderId, ClientTranId, EvmAddress, ListenKey, NonceWindow, OrderId,
-    Symbol, TradeId, UpdateId,
+    AggTradeId, Asset, ClientOrderId, ClientTranId, EvmAddress, ListenKey, NonceUs, NonceWindow,
+    OrderId, Symbol, TradeId, UpdateId,
   },
   rest::builder::BuilderFeeParams,
 };
@@ -1196,6 +1196,9 @@ pub struct ModifyOrderRequest {
 pub struct GuardedCancelOrderRequest {
   /// Target futures symbol.
   symbol: Symbol,
+  /// The nonce used when the order was originally placed, in microseconds.
+  #[cfg_attr(feature = "serde", serde(rename = "nonce"))]
+  original_nonce: NonceUs,
   /// Exchange order ID to cancel.
   #[view(option, default(value = None))]
   #[cfg_attr(

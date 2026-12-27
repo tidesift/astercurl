@@ -282,7 +282,8 @@ mod alloc_tests {
       &creds,
       NonceUs::new(123_456_789),
       Some(NonceWindow::try_new(5_000).unwrap()),
-    );
+    )
+    .unwrap();
     assert_eq!(
       msg.as_str(),
       "nonce=123456789&nonceWindow=5000&side=BUY&signer=0x2222222222222222222222222222222222222222&symbol=BTCUSDT&user=0x1111111111111111111111111111111111111111"
@@ -1165,14 +1166,15 @@ mod serde_tests {
       .is_err()
     );
     let guarded = GuardedCancelOrder::new(
-      GuardedCancelOrderRequest::new(Symbol::from("BTCUSDT")).with_order_id(OrderId::new(77)),
+      GuardedCancelOrderRequest::new(Symbol::from("BTCUSDT"), NonceUs::new(100))
+        .with_order_id(OrderId::new(77)),
     )
     .encode(&codec)
     .unwrap();
     assert!(!guarded.idempotent());
     assert_eq!(
       guarded.path_and_query(),
-      "/fapi/v3/guardedCancelOrder?symbol=BTCUSDT&orderId=77"
+      "/fapi/v3/guardedCancelOrder?symbol=BTCUSDT&nonce=100&orderId=77"
     );
 
     let cancel_all = CancelAllOpenOrders::new(Symbol::from("BTCUSDT"));
@@ -2074,17 +2076,21 @@ mod serde_tests {
     );
 
     assert!(
-      GuardedCancelOrder::new(GuardedCancelOrderRequest::new(sym.clone()))
-        .encode(&codec)
-        .is_err()
+      GuardedCancelOrder::new(GuardedCancelOrderRequest::new(
+        sym.clone(),
+        NonceUs::new(100)
+      ))
+      .encode(&codec)
+      .is_err()
     );
     let gc_op = GuardedCancelOrder::new(
-      GuardedCancelOrderRequest::new(sym.clone())
+      GuardedCancelOrderRequest::new(sym.clone(), NonceUs::new(100))
         .with_order_id(OrderId::new(1))
         .with_orig_client_order_id(ClientOrderId::from_static("cli-01"))
         .with_nonce_window(win),
     );
     let gc_req = gc_op.encode(&codec).unwrap();
+    assert!(gc_req.path_and_query().contains("nonce=100"));
     assert!(gc_req.path_and_query().contains("origClientOrderId=cli-01"));
     assert!(gc_req.path_and_query().contains("nonceWindow=5000"));
     assert_eq!(
@@ -2919,9 +2925,24 @@ mod serde_tests {
         .contains("clientTranId=batch_id_0123456789012345")
     );
     assert!(bhist_req.path_and_query().contains("limit=10"));
-    assert!(bhist_op.decode(200, br#"{"total":0,"rows":[]}"#, &codec).unwrap().rows.unwrap().is_empty());
+    assert!(
+      bhist_op
+        .decode(200, br#"{"total":0,"rows":[]}"#, &codec)
+        .unwrap()
+        .rows
+        .unwrap()
+        .is_empty()
+    );
 
-    assert_eq!(GetMyStaking.decode(200, br#"{"stakeAmount":"1000.00"}"#, &codec).unwrap().stake_amount.unwrap().to_string(), "1000.00");
+    assert_eq!(
+      GetMyStaking
+        .decode(200, br#"{"stakeAmount":"1000.00"}"#, &codec)
+        .unwrap()
+        .stake_amount
+        .unwrap()
+        .to_string(),
+      "1000.00"
+    );
     assert_eq!(
       GetClaimableRewards.encode(&codec).unwrap().path_and_query(),
       "/aster-chain/v3/staking/claimableRewards"

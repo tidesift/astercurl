@@ -183,6 +183,21 @@ pub enum DecodeError {
 #[view(is(attrs(inline)))]
 #[non_exhaustive]
 pub enum SigningError {
+  /// A guarded cancellation omitted the nonce of the original placement.
+  #[error("guarded cancellation requires the original order nonce")]
+  MissingOriginalNonce,
+  /// An operation already specifies a different nonce.
+  #[error("the request nonce must match the signing nonce")]
+  ConflictingNonce,
+  /// The encoded request deadline is outside the supported millisecond range.
+  #[error("nonceWindow must be an integer in 1..=60000 milliseconds")]
+  InvalidNonceWindow,
+  /// The request deadline and the signing argument disagree.
+  #[error("the request nonceWindow must match the signing nonceWindow")]
+  ConflictingNonceWindow,
+  /// The given parameters cannot be represented by a single canonical signing string.
+  #[error("invalid or conflicting AsterDEX signing parameters")]
+  InvalidParameters,
   /// Signature string was not a valid `0x`-prefixed 65-byte ECDSA hex string (130 hex chars).
   #[error("invalid 65-byte 0x-prefixed ECDSA signature hex")]
   InvalidSignature,

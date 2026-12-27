@@ -1458,8 +1458,16 @@ mod serde_tests {
     );
 
     let gc_req: GuardedCancelOrderRequest =
-      serde_json::from_str(r#"{"symbol":"BTCUSDT","origClientOrderId":"cli-01"}"#).unwrap();
+      serde_json::from_str(r#"{"symbol":"BTCUSDT","nonce":100,"origClientOrderId":"cli-01"}"#)
+        .unwrap();
     assert_eq!(gc_req.symbol(), &Symbol::from("BTCUSDT"));
+    assert_eq!(gc_req.original_nonce(), NonceUs::new(100));
+    assert!(
+      serde_json::from_str::<GuardedCancelOrderRequest>(
+        r#"{"symbol":"BTCUSDT","origClientOrderId":"cli-01"}"#
+      )
+      .is_err()
+    );
 
     let chase_req: ChaseOrderRequest = serde_json::from_str(
       r#"{"symbol":"BTCUSDT","side":"BUY","quantity":"100","quantityUnit":"QUOTE","chaseOffset":"0.5","maxChaseOffset":"0.01","maxChaseOffsetType":"PERCENTAGE"}"#,
@@ -1818,8 +1826,17 @@ mod serde_tests {
       }"#,
     )
     .unwrap();
-    assert_eq!(bhist.details.as_ref().unwrap()[0].transfer_id.as_deref(), Some("7"));
-    assert_eq!(bhist.details.as_ref().unwrap()[0].success_amount.unwrap().to_string(), "25.0");
+    assert_eq!(
+      bhist.details.as_ref().unwrap()[0].transfer_id.as_deref(),
+      Some("7")
+    );
+    assert_eq!(
+      bhist.details.as_ref().unwrap()[0]
+        .success_amount
+        .unwrap()
+        .to_string(),
+      "25.0"
+    );
 
     let stake: StakingPosition = serde_json::from_str(
       r#"{"validatorAddress":"0x1234567890abcdef1234567890abcdef12345678","stakeAmount":"100.0","status":"ACTIVE"}"#,
