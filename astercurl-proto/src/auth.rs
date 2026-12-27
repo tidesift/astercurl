@@ -141,6 +141,16 @@ pub struct NonceTracker {
   recent: VecDeque<u64>,
 }
 
+/// No larger microsecond nonce can be represented.
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, thiserror::Error)]
+#[error("microsecond nonce space exhausted")]
+pub struct NonceExhausted;
+
+#[cfg(all(test, any(feature = "std", feature = "alloc")))]
+mod nonce_tests;
+
 #[cfg(any(feature = "std", feature = "alloc"))]
 impl NonceTracker {
   /// Creates an empty [`NonceTracker`].
@@ -154,9 +164,10 @@ impl NonceTracker {
 
   /// Generates the next strictly monotonic microsecond nonce from a caller-supplied wall-clock
   /// timestamp in microseconds (`now_us`), recording it in the 100-entry replay ring.
-  pub fn next_nonce(&mut self, now_us: u64) -> NonceUs {
+  /// Returns [`NonceExhausted`] without changing the tracker when no larger nonce exists.
+  pub fn next_nonce(&mut self, now_us: u64) -> Result<NonceUs, NonceExhausted> {
     let candidate = match self.last_nonce {
-      Some(prev) if now_us <= prev => prev.saturating_add(1),
+      Some(prev) if now_us <= prev => prev.checked_add(1).ok_or(NonceExhausted)?,
       _ => now_us,
     };
     self.last_nonce = Some(candidate);
@@ -164,7 +175,7 @@ impl NonceTracker {
     if self.recent.len() > MAX_TRACKED_NONCES {
       self.recent.pop_front();
     }
-    NonceUs::new(candidate)
+    Ok(NonceUs::new(candidate))
   }
 
   /// Returns `true` if `nonce` was already issued within the tracked 100-nonce replay window.
@@ -185,10 +196,10 @@ impl NonceTracker {
   /// Returns `true` if `nonce` (microseconds) lies within ±60 seconds of `server_time_ms`.
   #[inline]
   pub const fn is_within_drift_window(nonce: NonceUs, server_time_ms: i64) -> bool {
-    let nonce_ms = (nonce.get() / 1_000) as i128;
-    let srv = server_time_ms as i128;
-    let drift = NONCE_DRIFT_WINDOW_MS as i128;
-    nonce_ms >= srv - drift && nonce_ms <= srv + drift
+    let nonce_us = nonce.get() as i128;
+    let srv_us = server_time_ms as i128 * 1_000;
+    let drift_us = NONCE_DRIFT_WINDOW_MS as i128 * 1_000;
+    nonce_us >= srv_us - drift_us && nonce_us <= srv_us + drift_us
   }
 }
 

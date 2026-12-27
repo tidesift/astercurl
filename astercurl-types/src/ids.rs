@@ -70,8 +70,11 @@ int_id_newtype!(
 #[view(view = copy, skip)]
 #[repr(transparent)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "serde", serde(transparent))]
+#[cfg_attr(feature = "serde", serde(try_from = "u16", into = "u16"))]
 pub struct NonceWindow(u16);
+
+#[cfg(all(test, feature = "serde"))]
+mod tests;
 
 impl NonceWindow {
   /// Minimum allowed window (`1` ms).
