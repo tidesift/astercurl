@@ -31,7 +31,7 @@ fn spot_user_updates_and_futures_order_updates_dispatch_separately() {
   assert_eq!(order.accumulated_filled_qty().to_string(), "8.999000");
   assert_eq!(order.commission().unwrap().to_string(), "0.00382000");
   assert_eq!(order.commission_asset().unwrap().as_str(), "SLP25");
-  assert_eq!(order.execution_type().as_str(), "TRADE");
+  assert_eq!(order.execution_type(), "TRADE");
 
   let rejected = execution.replace("\"x\":\"TRADE\"", "\"x\":\"REJECTED\"");
   session.on_text(&rejected, 1, &SerdeJson).unwrap();
@@ -41,7 +41,7 @@ fn spot_user_updates_and_futures_order_updates_dispatch_separately() {
   let WsUserEvent::SpotExecutionReport(order) = *event else {
     panic!("expected Spot order")
   };
-  assert_eq!(order.execution_type().as_str(), "REJECTED");
+  assert_eq!(order.execution_type(), "REJECTED");
 
   let balance = r#"{"e":"outboundAccountPosition","E":1649926447205,"T":1649926447190,"m":"WITHDRAW","B":[{"a":"SLP25","f":"10282.42029415","l":"653.00000001"},{"a":"ADA25","f":"9916.96229880","l":"34.00510000"}]}"#;
   session.on_text(balance, 2, &SerdeJson).unwrap();
