@@ -440,7 +440,7 @@ mod alloc_tests {
 #[cfg(all(feature = "serde", any(feature = "std", feature = "alloc")))]
 mod serde_tests {
   use core::str::FromStr;
-  use std::vec;
+  use std::{string::ToString, vec};
 
   use astercurl_types::{
     AccountPrivacyStatus, Asset, AsterChainNetwork, ChainId, ChaseQuantityUnit, ClientOrderId,
