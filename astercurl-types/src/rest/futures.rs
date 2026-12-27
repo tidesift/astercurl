@@ -12,8 +12,8 @@ use crate::{decimal::Decimal, ids::TimestampMs};
 use crate::{
   enums::{
     ContractType, IncomeType, MarginType, NewOrderRespType, OrderSide, OrderStatus, OrderType,
-    PegPriceType, PositionSide, RateLimitInterval, RateLimitType, StpMode, StrategyType,
-    SymbolStatus, TimeInForce, WalletTransferKind, WorkingType,
+    PegPriceType, PositionSide, RateLimitInterval, RateLimitType, StpMode, SymbolStatus,
+    TimeInForce, WalletTransferKind, WorkingType,
   },
   error::ErrorCode,
   ids::{
@@ -1230,67 +1230,19 @@ pub use chase::{
   UpdateChaseResponse,
 };
 
-/// Strategy order placement request for `POST /fapi/v3/placeStrategyOrder` (`OTO` / `OCO` / `OTOCO`).
 #[cfg(any(feature = "std", feature = "alloc"))]
-#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
-#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
-#[view(
-  new(const, attrs(inline)),
-  with(attrs(inline)),
-  get(const, attrs(inline))
-)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
-#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
-pub struct StrategyOrderRequest {
-  /// Target futures symbol.
-  symbol: Symbol,
-  /// Strategy composition type (`OTO`, `OCO`, `OTOCO`, `CHASE`).
-  strategy_type: StrategyType,
-  /// Constituent order legs for the strategy.
-  #[view(get(const = false))]
-  orders: ThinVec<NewOrderRequest>,
-  /// Aster Code authorized builder EVM address.
-  #[view(option, default(value = None))]
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  builder: Option<EvmAddress>,
-  /// Aster Code builder fee rate fraction.
-  #[view(option, default(value = None))]
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  fee_rate: Option<Decimal>,
-  /// Optional V3 agent `nonceWindow` validity duration (`1..=60_000` ms).
-  #[view(option, default(value = None))]
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  nonce_window: Option<NonceWindow>,
-}
+mod strategy;
 
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl StrategyOrderRequest {
-  /// Attaches validated [`BuilderFeeParams`] (`builder` and `fee_rate`) to this strategy request.
-  #[inline]
-  #[must_use]
-  pub fn with_builder_fee(mut self, params: &BuilderFeeParams) -> Self {
-    self.builder = Some(params.builder().clone());
-    self.fee_rate = Some(params.fee_rate());
-    self
-  }
-}
+pub use strategy::{
+  StrategyOrderRequest, StrategyOrderResponse, StrategySecurityType, StrategySubOrder,
+};
 
 /// Futures order response returned by `POST`/`PUT`/`GET`/`DELETE /fapi/v3/order`,
-/// `openOrder`, `openOrders`, `allOrders`, `chase`, and strategy endpoints.
+/// `openOrder`, `openOrders`, and `allOrders`.
 ///
 /// **Live-verified wire quirk:** `pegPriceType` and `stpMode` return `""` when unset and normalize
-/// to `None` on deserialization. Strategy sanity failures may return HTTP 200 with a populated
-/// `failure_code` (for example, `-4142`) and `failure_reason`.
+/// to `None` on deserialization.
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]

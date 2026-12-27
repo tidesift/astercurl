@@ -1732,7 +1732,10 @@ mod serde_tests {
     use astercurl_types::{
       AggTradeId, ChaseOffsetType, IncomeType, NewOrderRespType, NonceWindow, PegPriceType,
       PositionSide, StpMode, StrategyType, TradeId, Utf8Bytes, WorkingType,
-      rest::futures::{StrategyId, StrategyOrderRequest, UpdateChaseRequest},
+      rest::futures::{
+        StrategyId, StrategyOrderRequest, StrategySecurityType, StrategySubOrder,
+        UpdateChaseRequest,
+      },
     };
 
     use crate::http::futures::{
@@ -2157,20 +2160,33 @@ mod serde_tests {
       Err(EncodeError::InvalidBuilderFee(_))
     ));
     let chase_request = ChaseOrderRequest::new(
-        sym.clone(),
-        OrderSide::Buy,
-        Decimal::ONE,
-        ChaseQuantityUnit::Quote,
+      sym.clone(),
+      OrderSide::Buy,
+      Decimal::ONE,
+      ChaseQuantityUnit::Quote,
+    )
+    .with_position_side(PositionSide::Long)
+    .with_reduce_only(true)
+    .with_chase_offset(Decimal::from_str("0.5").unwrap())
+    .with_max_chase_offset(Decimal::from_str("0.02").unwrap())
+    .with_max_chase_offset_type(ChaseOffsetType::Percentage)
+    .with_client_strategy_id(Utf8Bytes::from_static("chase-1"))
+    .with_nonce_window(win);
+    assert!(
+      PlaceChaseOrder::new(chase_request.clone().with_stp_mode(StpMode::ExpireMaker))
+        .encode(&codec)
+        .is_err()
+    );
+    assert!(
+      PlaceChaseOrder::new(
+        chase_request
+          .clone()
+          .with_builder(builder.clone())
+          .with_fee_rate(Decimal::from_str("0.0005").unwrap())
       )
-      .with_position_side(PositionSide::Long)
-      .with_reduce_only(true)
-      .with_chase_offset(Decimal::from_str("0.5").unwrap())
-      .with_max_chase_offset(Decimal::from_str("0.02").unwrap())
-      .with_max_chase_offset_type(ChaseOffsetType::Percentage)
-      .with_client_strategy_id(Utf8Bytes::from_static("chase-1"))
-      .with_nonce_window(win);
-    assert!(PlaceChaseOrder::new(chase_request.clone().with_stp_mode(StpMode::ExpireMaker)).encode(&codec).is_err());
-    assert!(PlaceChaseOrder::new(chase_request.clone().with_builder(builder.clone()).with_fee_rate(Decimal::from_str("0.0005").unwrap())).encode(&codec).is_err());
+      .encode(&codec)
+      .is_err()
+    );
     let chase_op = PlaceChaseOrder::new(chase_request);
     let chase_req = chase_op.encode(&codec).unwrap();
     assert!(
@@ -2189,14 +2205,22 @@ mod serde_tests {
         .is_err()
     );
     let upd_chase_request = UpdateChaseRequest::new(sym.clone())
-        .with_strategy_id(StrategyId::new(12_345))
-        .with_client_strategy_id(Utf8Bytes::from_static("chase-1"))
-        .with_quantity(Decimal::TEN)
-        .with_quantity_unit(ChaseQuantityUnit::Quote)
-        .with_chase_offset(Decimal::ONE)
-        .with_max_chase_offset(Decimal::from(5_u32))
-        .with_nonce_window(win);
-    assert!(UpdateChaseOrder::new(upd_chase_request.clone().with_max_chase_offset_type(ChaseOffsetType::Absolute)).encode(&codec).is_err());
+      .with_strategy_id(StrategyId::new(12_345))
+      .with_client_strategy_id(Utf8Bytes::from_static("chase-1"))
+      .with_quantity(Decimal::TEN)
+      .with_quantity_unit(ChaseQuantityUnit::Quote)
+      .with_chase_offset(Decimal::ONE)
+      .with_max_chase_offset(Decimal::from(5_u32))
+      .with_nonce_window(win);
+    assert!(
+      UpdateChaseOrder::new(
+        upd_chase_request
+          .clone()
+          .with_max_chase_offset_type(ChaseOffsetType::Absolute)
+      )
+      .encode(&codec)
+      .is_err()
+    );
     let upd_chase_op = UpdateChaseOrder::new(upd_chase_request);
     let upd_chase_req = upd_chase_op.encode(&codec).unwrap();
     assert_eq!(upd_chase_req.path_and_query(), "/fapi/v3/updateChase");
@@ -2209,21 +2233,26 @@ mod serde_tests {
     );
 
     assert!(
-      PlaceStrategyOrder::new(StrategyOrderRequest::new(
-        sym.clone(),
-        StrategyType::Oto,
-        ThinVec::new(),
-      ))
-      .encode(&codec)
-      .is_err()
+      PlaceStrategyOrder::new(StrategyOrderRequest::new(StrategyType::Oto, ThinVec::new(),))
+        .encode(&codec)
+        .is_err()
     );
+    let leg = |id: &'static str| {
+      StrategySubOrder::new(
+        Utf8Bytes::from_static(id),
+        StrategySecurityType::UsdtFutures,
+        sym.clone(),
+        OrderSide::Buy,
+        OrderType::Market,
+      )
+      .with_quantity(Decimal::ONE)
+    };
     assert!(matches!(
       PlaceStrategyOrder::new(StrategyOrderRequest::new(
-        sym.clone(),
         StrategyType::Oto,
         ThinVec::from(vec![
-          NewOrderRequest::new(sym.clone(), OrderSide::Buy, OrderType::Market)
-            .with_new_client_order_id(ClientOrderId::from("bad space")),
+          leg("1").with_client_order_id(ClientOrderId::from("bad space")),
+          leg("2"),
         ]),
       ))
       .encode(&codec),
@@ -2231,21 +2260,16 @@ mod serde_tests {
     ));
     assert!(matches!(
       PlaceStrategyOrder::new(
-        StrategyOrderRequest::new(
-          sym.clone(),
-          StrategyType::Oto,
-          ThinVec::from(vec![full_order.clone()]),
-        )
-        .with_fee_rate(Decimal::from_str("0.01").unwrap()),
+        StrategyOrderRequest::new(StrategyType::Oto, ThinVec::from(vec![leg("1"), leg("2")]),)
+          .with_fee_rate(Decimal::from_str("0.01").unwrap()),
       )
       .encode(&codec),
       Err(EncodeError::InvalidBuilderFee(_))
     ));
     let strat_op = PlaceStrategyOrder::new(
       StrategyOrderRequest::new(
-        sym.clone(),
         StrategyType::Otoco,
-        ThinVec::from(vec![full_order]),
+        ThinVec::from(vec![leg("1"), leg("2"), leg("3")]),
       )
       .with_builder(builder)
       .with_fee_rate(Decimal::from_str("0.0005").unwrap())
@@ -2256,8 +2280,8 @@ mod serde_tests {
       "/fapi/v3/placeStrategyOrder"
     );
     assert_eq!(
-      strat_op.decode(200, order_json, &codec).unwrap().order_id(),
-      OrderId::new(424_242)
+      strat_op.decode(200, br#"{"strategyId":123456789,"clientStrategyId":"myStrategy1","strategyType":"OTOCO","strategyStatus":"WORKING","updateTime":1699900000000,"failureCode":0,"failureReason":""}"#, &codec).unwrap().strategy_id(),
+      StrategyId::new(123_456_789)
     );
 
     // Account / trades / income / brackets / commission / MMP / transfer / listenKey.

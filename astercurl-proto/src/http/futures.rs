@@ -14,8 +14,8 @@ use astercurl_types::{
       ExchangeInfo, FundingInfo, FundingRateRecord, GuardedCancelOrderRequest, IncomePage,
       IncomeRecord, IndexReferences, Kline, LeverageBracket, ListenKeyResponse, MmpConfig,
       ModifyOrderRequest, NewOrderRequest, OrderBook, OrderResponse, PositionRisk, PremiumIndex,
-      PriceTicker, PublicTrade, RemainingNotional, ServerTime, StrategyOrderRequest, Ticker24hr,
-      WalletTransferRequest, WalletTransferResponse,
+      PriceTicker, PublicTrade, RemainingNotional, ServerTime, Ticker24hr, WalletTransferRequest,
+      WalletTransferResponse,
     },
   },
 };
@@ -37,9 +37,11 @@ use crate::{
 
 mod batch;
 mod chase;
+mod strategy;
 
 pub use batch::{BatchOrderResponse, BatchOrderResult, BatchUnknownReason, UnknownBatchOrder};
 pub use chase::{PlaceChaseOrder, QueryChaseOrder, UpdateChaseOrder};
+pub use strategy::PlaceStrategyOrder;
 
 fn futures_depth_weight(limit: Option<u32>) -> u32 {
   match limit.unwrap_or(500) {
@@ -1521,71 +1523,6 @@ impl HttpOperation for GetAllOrders {
       AuthRequirement::AgentSigned,
       5,
       true,
-    ))
-  }
-
-  fn decode<C: JsonCodec>(
-    &self,
-    status: u16,
-    body: &[u8],
-    codec: &C,
-  ) -> Result<Self::Response, DecodeError> {
-    decode_aster_response(status, body, codec)
-  }
-}
-
-/// `POST /fapi/v3/placeStrategyOrder` — places an `OTO`, `OCO`, or `OTOCO` composite strategy.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
-#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
-pub struct PlaceStrategyOrder {
-  /// Composite strategy order request.
-  request: StrategyOrderRequest,
-}
-
-impl HttpOperation for PlaceStrategyOrder {
-  type Response = OrderResponse;
-
-  fn encode<C: JsonCodec>(&self, codec: &C) -> Result<EncodedRequest, EncodeError> {
-    let req = &self.request;
-    if req.orders().is_empty() {
-      return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
-        "strategy order requires at least one leg",
-      )));
-    }
-    for leg in req.orders() {
-      validate_futures_order(leg)?;
-    }
-    if let Some(fee_rate) = req.fee_rate()
-      && (fee_rate.is_negative() || fee_rate > MAX_FUTURES_BUILDER_FEE_RATE)
-    {
-      return Err(EncodeError::InvalidBuilderFee(InvalidBuilderFeeError::new(
-        fee_rate,
-        MAX_FUTURES_BUILDER_FEE_RATE,
-      )));
-    }
-    let orders_json = codec.encode_vec(req.orders())?;
-    let orders_str = core::str::from_utf8(&orders_json).unwrap_or("[]");
-    let mut q = QueryBuilder::new();
-    q.push_str("symbol", req.symbol().as_str());
-    q.push_str("strategyType", req.strategy_type().as_str());
-    q.push_str("orders", orders_str);
-    if let Some(builder) = req.builder() {
-      q.push_str("builder", builder.as_str());
-    }
-    if let Some(fee_rate) = req.fee_rate() {
-      q.push_display("feeRate", fee_rate);
-    }
-    if let Some(win) = req.nonce_window() {
-      q.push_u16("nonceWindow", win.as_millis());
-    }
-    Ok(EncodedRequest::new(
-      EndpointHost::FuturesRest,
-      HttpMethod::Post,
-      Utf8Bytes::from_static("/fapi/v3/placeStrategyOrder"),
-      EncodedBody::FormUrlEncoded(q.into_query().into_bytes()),
-      AuthRequirement::AgentSigned,
-      1,
-      false,
     ))
   }
 

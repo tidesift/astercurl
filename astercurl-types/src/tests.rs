@@ -892,8 +892,8 @@ mod alloc_tests {
     assert_eq!(chase.builder(), Some(&evm));
     assert_eq!(chase.fee_rate(), Some(MAX_FUTURES_BUILDER_FEE_RATE));
 
-    let strat = StrategyOrderRequest::new(sym.clone(), StrategyType::Oto, ThinVec::new())
-      .with_builder_fee(&params);
+    let strat =
+      StrategyOrderRequest::new(StrategyType::Oto, ThinVec::new()).with_builder_fee(&params);
     assert_eq!(strat.builder(), Some(&evm));
     assert_eq!(strat.fee_rate(), Some(MAX_FUTURES_BUILDER_FEE_RATE));
 
@@ -1487,11 +1487,12 @@ mod serde_tests {
     );
 
     let strat_req: StrategyOrderRequest = serde_json::from_str(
-      r#"{"symbol":"BTCUSDT","strategyType":"OTOCO","orders":[{"symbol":"BTCUSDT","side":"BUY","type":"LIMIT","quantity":"0.1","price":"95000"}]}"#,
+      r#"{"strategyType":"OTOCO","subOrderList":[{"strategySubId":"1","securityType":"USDT_FUTURES","symbol":"BTCUSDT","side":"BUY","type":"LIMIT","quantity":"0.1","price":"95000","timeInForce":"GTC"},{"strategySubId":"2","securityType":"USDT_FUTURES","symbol":"BTCUSDT","side":"SELL","type":"STOP_MARKET","quantity":"0.1","stopPrice":"90000"},{"strategySubId":"3","securityType":"USDT_FUTURES","symbol":"BTCUSDT","side":"SELL","type":"TAKE_PROFIT_MARKET","quantity":"0.1","stopPrice":"100000"}]}"#,
     )
     .unwrap();
     assert_eq!(strat_req.strategy_type(), StrategyType::Otoco);
-    assert_eq!(strat_req.orders().len(), 1);
+    assert_eq!(strat_req.sub_order_list().len(), 3);
+    assert_eq!(strat_req.sub_order_list()[0].strategy_sub_id(), "1");
 
     let bal: AccountBalance = serde_json::from_str(
       r#"{"accountAlias":"main","asset":"USDT","balance":"1000.0","crossWalletBalance":"1000.0","crossUnPnl":"12.5","availableBalance":"950.0","maxWithdrawAmount":"950.0","marginAvailable":true,"updateTime":1797007823000}"#,
