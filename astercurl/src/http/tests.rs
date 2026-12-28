@@ -142,10 +142,38 @@ fn assert_error(
       panic!("expected a structured API error");
     };
     assert_eq!(api.code().get(), code);
+    assert_eq!(
+      api.is_execution_unknown(),
+      disposition == ExecutionDisposition::Unknown
+    );
   }
 }
 
 const CASES: &[(u16, &[u8], ExecutionDisposition, Option<i32>)] = &[
+  (
+    408,
+    br#"{"code":-2010,"msg":"rejected"}"#,
+    ExecutionDisposition::Unknown,
+    Some(-2010),
+  ),
+  (
+    500,
+    br#"{"code":-1000,"msg":"unknown"}"#,
+    ExecutionDisposition::Unknown,
+    Some(-1000),
+  ),
+  (
+    502,
+    br#"{"code":-1001,"msg":"disconnected"}"#,
+    ExecutionDisposition::Unknown,
+    Some(-1001),
+  ),
+  (
+    504,
+    br#"{"code":-2010,"msg":"rejected"}"#,
+    ExecutionDisposition::Unknown,
+    Some(-2010),
+  ),
   (503, b"unavailable", ExecutionDisposition::Unknown, None),
   (
     503,
