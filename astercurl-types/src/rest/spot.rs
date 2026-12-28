@@ -24,6 +24,9 @@ use crate::{
   },
 };
 
+#[cfg(all(test, feature = "serde"))]
+mod tests;
+
 /// Spot `NOTIONAL` filter bounds.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
 #[view(view = copy, new(const, attrs(inline)), get(const, attrs(inline)))]
@@ -657,9 +660,29 @@ pub struct SpotAccountTrade {
   commission_asset: Asset,
   /// Execution timestamp in Unix milliseconds.
   time: TimestampMs,
+  /// Trade direction, when supplied.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  side: Option<OrderSide>,
+  /// Exchange-assigned counterparty identifier, when supplied.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  counterparty_id: Option<i64>,
+  /// Creation update identifier, when supplied.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  create_update_id: Option<i64>,
   /// `true` if user was on the buy side.
+  #[cfg_attr(feature = "serde", serde(rename = "buyer", alias = "isBuyer"))]
   is_buyer: bool,
   /// `true` if user was the resting maker.
+  #[cfg_attr(feature = "serde", serde(rename = "maker", alias = "isMaker"))]
   is_maker: bool,
   /// Optional best-match indicator.
   #[cfg_attr(

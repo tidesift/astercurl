@@ -19,6 +19,9 @@ use crate::{
   network::EndpointHost,
 };
 
+#[cfg(test)]
+mod tests;
+
 fn encode_approve_agent_form(req: &ApproveAgentRequest) -> Result<EncodedBody, EncodeError> {
   if req.can_withdraw() && req.ip_whitelist().is_none_or(|s| s.trim().is_empty()) {
     return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
@@ -120,7 +123,7 @@ impl HttpOperation for RegisterAndApproveAgent {
       Utf8Bytes::from_static("/fapi/v3/registerAndApproveAgent"),
       body,
       AuthRequirement::MainWalletSigned,
-      1,
+      50,
       false,
     ))
   }
@@ -253,7 +256,7 @@ impl HttpOperation for GetApprovedBuilderUsers {
       q.push_u64("page", u64::from(page));
     }
     if let Some(page_size) = self.page_size {
-      q.push_u64("pageSize", u64::from(page_size));
+      q.push_u64("limit", u64::from(page_size));
     }
     Ok(EncodedRequest::new(
       EndpointHost::FuturesRest,
@@ -319,7 +322,7 @@ impl HttpOperation for GetBuilderCommissions {
       q.push_u64("page", u64::from(page));
     }
     if let Some(page_size) = self.page_size {
-      q.push_u64("pageSize", u64::from(page_size));
+      q.push_u64("limit", u64::from(page_size));
     }
     Ok(EncodedRequest::new(
       EndpointHost::FuturesRest,
@@ -385,7 +388,7 @@ impl HttpOperation for GetBuilderUserTrades {
       q.push_u64("page", u64::from(page));
     }
     if let Some(page_size) = self.page_size {
-      q.push_u64("pageSize", u64::from(page_size));
+      q.push_u64("limit", u64::from(page_size));
     }
     Ok(EncodedRequest::new(
       EndpointHost::FuturesRest,

@@ -1,7 +1,7 @@
 //! Futures V3 (`/fapi/v3/*`) public market data, orders, batch orders, Chase, Strategy, Guarded
 //! Cancel, MMP, account, wallet transfer, and listen-key REST operations.
 
-use std::{boxed::Box, vec::Vec};
+use std::vec::Vec;
 
 use astercurl_types::{
   AggTradeId, ApiError, ClientOrderId, ClientTranId, Empty, ErrorCode, IncomeType,
@@ -10,27 +10,42 @@ use astercurl_types::{
   rest::{
     builder::MAX_FUTURES_BUILDER_FEE_RATE,
     futures::{
-      AccountBalance, AccountInfo, AccountTrade, AggTrade, AssetLogo, BookTicker,
-      ChaseOrderRequest, CommissionRate, ExchangeInfo, FundingInfo, FundingRateRecord,
-      GuardedCancelOrderRequest, IncomePage, IncomeRecord, IndexReferences, Kline, LeverageBracket,
-      ListenKeyResponse, MmpConfig, ModifyOrderRequest, NewOrderRequest, OrderBook, OrderResponse,
-      PositionRisk, PremiumIndex, PriceTicker, PublicTrade, RemainingNotional, ServerTime,
-      StrategyOrderRequest, Ticker24hr, UpdateChaseRequest, WalletTransferRequest,
+      AccountBalance, AccountInfo, AccountTrade, AggTrade, AssetLogo, BookTicker, CommissionRate,
+      ExchangeInfo, FundingInfo, FundingRateRecord, GuardedCancelOrderRequest, IncomePage,
+      IncomeRecord, IndexReferences, Kline, LeverageBracket, ListenKeyResponse, MmpConfig,
+      ModifyOrderRequest, NewOrderRequest, OrderBook, OrderResponse, PositionRisk, PremiumIndex,
+      PriceTicker, PublicTrade, RemainingNotional, ServerTime, Ticker24hr, WalletTransferRequest,
       WalletTransferResponse,
     },
   },
 };
 use serde::{Deserialize, Serialize};
-use tidecurl_utils::{EncodedBody, HttpMethod, JsonCodec, QueryBuilder, utf8_from_string};
+use tidecurl_utils::{
+  EncodedBody, HttpMethod, JsonCodec, JsonError, QueryBuilder,
+  http::{is_success_status, trim_ascii_whitespace},
+  utf8_from_string,
+};
 use vitrina::View;
 
 use crate::{
-  error::{DecodeError, EncodeError},
+  error::{ApiErrorResponse, DecodeError, EncodeError},
   http::operation::{
-    AuthRequirement, EncodedRequest, HttpOperation, decode_aster_empty, decode_aster_response,
+    AuthRequirement, EncodedRequest, HttpOperation, Named, decode_aster_empty,
+    decode_aster_response,
   },
   network::{EndpointHost, MAX_BATCH_ORDERS},
 };
+
+mod batch;
+mod chase;
+mod strategy;
+
+#[cfg(test)]
+mod tests;
+
+pub use batch::{BatchOrderResponse, BatchOrderResult, BatchUnknownReason, UnknownBatchOrder};
+pub use chase::{PlaceChaseOrder, QueryChaseOrder, UpdateChaseOrder};
+pub use strategy::PlaceStrategyOrder;
 
 fn futures_depth_weight(limit: Option<u32>) -> u32 {
   match limit.unwrap_or(500) {
@@ -69,15 +84,33 @@ fn validate_futures_order(req: &NewOrderRequest) -> Result<(), EncodeError> {
   Ok(())
 }
 
-/// Per-leg outcome returned inside a `POST /fapi/v3/batchOrders` JSON array.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, View)]
-#[serde(untagged)]
-#[view(is(attrs(inline)), unwrap(attrs(inline)), try_unwrap(attrs(inline)))]
-pub enum BatchOrderResult {
-  /// Leg accepted and placed.
-  Accepted(Box<OrderResponse>),
-  /// Leg rejected with an AsterDEX error code and message.
-  Rejected(ApiError),
+fn decode_mmp_empty<C: JsonCodec>(
+  status: u16,
+  body: &[u8],
+  codec: &C,
+) -> Result<Empty, DecodeError> {
+  if !is_success_status(status) {
+    return decode_aster_empty(status, body, codec);
+  }
+  let trimmed = trim_ascii_whitespace(body);
+  if trimmed.is_empty()
+    || trimmed == b"true"
+    || trimmed == b"null"
+    || matches!(trimmed, [b'{', inner @ .., b'}'] if trim_ascii_whitespace(inner).is_empty())
+  {
+    return Ok(Empty);
+  }
+  if let Ok(Named(ack)) = codec.decode_slice::<Named<StatusAck>>(trimmed)
+    && ack.code.get() < 0
+  {
+    return Err(DecodeError::Api(ApiErrorResponse::new(
+      status,
+      ApiError::new(ack.code, ack.msg),
+    )));
+  }
+  Err(DecodeError::Json(JsonError::new(
+    "unrecognized MMP acknowledgement",
+  )))
 }
 
 /// Generic `{ "code": 200, "msg": "..." }` status acknowledgement returned by bulk-cancel
@@ -87,10 +120,28 @@ pub enum BatchOrderResult {
 #[view(new(attrs(inline)), get(const, attrs(inline)))]
 pub struct StatusAck {
   /// Status code (typically `200`).
+  #[serde(deserialize_with = "deserialize_status_code")]
   code: ErrorCode,
   /// Server diagnostic status text.
   #[view(new(into), get(const = false))]
   msg: Utf8Bytes,
+}
+
+fn deserialize_status_code<'de, D: serde::Deserializer<'de>>(
+  deserializer: D,
+) -> Result<ErrorCode, D::Error> {
+  #[derive(Deserialize)]
+  #[serde(untagged)]
+  enum Code {
+    Number(i32),
+    String(std::string::String),
+  }
+
+  let code = match Code::deserialize(deserializer)? {
+    Code::Number(code) => code,
+    Code::String(code) => code.parse().map_err(serde::de::Error::custom)?,
+  };
+  Ok(ErrorCode::new(code))
 }
 
 /// `GET /fapi/v3/ping` — Futures V3 connectivity check.
@@ -1018,7 +1069,7 @@ impl HttpOperation for PlaceOrder {
       q.push_str("workingType", wt.as_str());
     }
     if let Some(pp) = req.price_protect() {
-      q.push_bool("priceProtect", pp);
+      q.push_str("priceProtect", if pp { "TRUE" } else { "FALSE" });
     }
     if let Some(rt) = req.new_order_resp_type() {
       q.push_str("newOrderRespType", rt.as_str());
@@ -1069,7 +1120,7 @@ pub struct PlaceBatchOrders {
 }
 
 impl HttpOperation for PlaceBatchOrders {
-  type Response = ThinVec<BatchOrderResult>;
+  type Response = BatchOrderResponse;
 
   fn encode<C: JsonCodec>(&self, codec: &C) -> Result<EncodedRequest, EncodeError> {
     let count = self.orders.len();
@@ -1082,10 +1133,26 @@ impl HttpOperation for PlaceBatchOrders {
     for leg in &self.orders {
       validate_futures_order(leg)?;
     }
-    let json = codec.encode_vec(&self.orders)?;
-    let json_str = core::str::from_utf8(&json).unwrap_or("[]");
+    let nonce_window = self.orders[0].nonce_window();
+    if self
+      .orders
+      .iter()
+      .any(|leg| leg.nonce_window() != nonce_window)
+    {
+      return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
+        "all batch orders must specify the same nonceWindow, or all omit it",
+      )));
+    }
+    let wire_orders: Vec<_> = self.orders.iter().map(batch::WireOrder).collect();
+    let json = codec.encode_vec(&wire_orders)?;
+    let json_str = core::str::from_utf8(&json).map_err(|_| {
+      EncodeError::InvalidParameter(Utf8Bytes::from_static("JSON codec returned non-UTF-8"))
+    })?;
     let mut q = QueryBuilder::new();
     q.push_str("batchOrders", json_str);
+    if let Some(window) = nonce_window {
+      q.push_u16("nonceWindow", window.as_millis());
+    }
     Ok(EncodedRequest::new(
       EndpointHost::FuturesRest,
       HttpMethod::Post,
@@ -1103,7 +1170,7 @@ impl HttpOperation for PlaceBatchOrders {
     body: &[u8],
     codec: &C,
   ) -> Result<Self::Response, DecodeError> {
-    decode_aster_response(status, body, codec)
+    batch::decode(&self.orders, status, body, codec)
   }
 }
 
@@ -1258,7 +1325,7 @@ impl HttpOperation for CancelOrder {
       EncodedBody::Empty,
       AuthRequirement::AgentSigned,
       1,
-      true,
+      false,
     ))
   }
 
@@ -1292,6 +1359,7 @@ impl HttpOperation for GuardedCancelOrder {
     }
     let mut q = QueryBuilder::new();
     q.push_str("symbol", req.symbol().as_str());
+    q.push_u64("nonce", req.original_nonce().get());
     if let Some(id) = req.order_id() {
       q.push_i64("orderId", id.get());
     }
@@ -1308,7 +1376,7 @@ impl HttpOperation for GuardedCancelOrder {
       EncodedBody::Empty,
       AuthRequirement::AgentSigned,
       1,
-      true,
+      false,
     ))
   }
 
@@ -1343,7 +1411,7 @@ impl HttpOperation for CancelAllOpenOrders {
       EncodedBody::Empty,
       AuthRequirement::AgentSigned,
       1,
-      true,
+      false,
     ))
   }
 
@@ -1353,7 +1421,14 @@ impl HttpOperation for CancelAllOpenOrders {
     body: &[u8],
     codec: &C,
   ) -> Result<Self::Response, DecodeError> {
-    decode_aster_response(status, body, codec)
+    let Named(ack): Named<StatusAck> = decode_aster_response(status, body, codec)?;
+    if ack.code.get() < 0 {
+      return Err(DecodeError::Api(ApiErrorResponse::new(
+        status,
+        ApiError::new(ack.code, ack.msg),
+      )));
+    }
+    Ok(ack)
   }
 }
 
@@ -1452,217 +1527,6 @@ impl HttpOperation for GetAllOrders {
       AuthRequirement::AgentSigned,
       5,
       true,
-    ))
-  }
-
-  fn decode<C: JsonCodec>(
-    &self,
-    status: u16,
-    body: &[u8],
-    codec: &C,
-  ) -> Result<Self::Response, DecodeError> {
-    decode_aster_response(status, body, codec)
-  }
-}
-
-/// `POST /fapi/v3/chase` — places a BBO-pegged auto-tracking Chase order.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
-#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
-pub struct PlaceChaseOrder {
-  /// Chase order request parameters.
-  request: ChaseOrderRequest,
-}
-
-impl HttpOperation for PlaceChaseOrder {
-  type Response = OrderResponse;
-
-  fn encode<C: JsonCodec>(&self, _codec: &C) -> Result<EncodedRequest, EncodeError> {
-    let req = &self.request;
-    if let Some(cid) = req.new_client_order_id()
-      && !cid.is_valid()
-    {
-      return Err(EncodeError::InvalidClientOrderId(
-        InvalidClientOrderIdError::new(),
-      ));
-    }
-    if let Some(fee_rate) = req.fee_rate()
-      && (fee_rate.is_negative() || fee_rate > MAX_FUTURES_BUILDER_FEE_RATE)
-    {
-      return Err(EncodeError::InvalidBuilderFee(InvalidBuilderFeeError::new(
-        fee_rate,
-        MAX_FUTURES_BUILDER_FEE_RATE,
-      )));
-    }
-    let mut q = QueryBuilder::new();
-    q.push_str("symbol", req.symbol().as_str());
-    q.push_str("side", req.side().as_str());
-    q.push_display("quantity", req.quantity());
-    q.push_str("quantityUnit", req.quantity_unit().as_str());
-    if let Some(ps) = req.position_side() {
-      q.push_str("positionSide", ps.as_str());
-    }
-    if let Some(ro) = req.reduce_only() {
-      q.push_bool("reduceOnly", ro);
-    }
-    if let Some(offset) = req.chase_offset() {
-      q.push_display("chaseOffset", offset);
-    }
-    if let Some(max_off) = req.max_chase_offset() {
-      q.push_display("maxChaseOffset", max_off);
-    }
-    if let Some(max_off_type) = req.max_chase_offset_type() {
-      q.push_str("maxChaseOffsetType", max_off_type.as_str());
-    }
-    if let Some(cid) = req.new_client_order_id() {
-      q.push_str("newClientOrderId", cid.as_str());
-    }
-    if let Some(stp) = req.stp_mode() {
-      q.push_str("stpMode", stp.as_str());
-    }
-    if let Some(builder) = req.builder() {
-      q.push_str("builder", builder.as_str());
-    }
-    if let Some(fee_rate) = req.fee_rate() {
-      q.push_display("feeRate", fee_rate);
-    }
-    if let Some(win) = req.nonce_window() {
-      q.push_u16("nonceWindow", win.as_millis());
-    }
-    Ok(EncodedRequest::new(
-      EndpointHost::FuturesRest,
-      HttpMethod::Post,
-      Utf8Bytes::from_static("/fapi/v3/chase"),
-      EncodedBody::FormUrlEncoded(q.into_query().into_bytes()),
-      AuthRequirement::AgentSigned,
-      1,
-      false,
-    ))
-  }
-
-  fn decode<C: JsonCodec>(
-    &self,
-    status: u16,
-    body: &[u8],
-    codec: &C,
-  ) -> Result<Self::Response, DecodeError> {
-    decode_aster_response(status, body, codec)
-  }
-}
-
-/// `POST /fapi/v3/updateChase` — updates parameters on an active Chase order.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
-#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
-pub struct UpdateChaseOrder {
-  /// Chase order modification parameters.
-  request: UpdateChaseRequest,
-}
-
-impl HttpOperation for UpdateChaseOrder {
-  type Response = OrderResponse;
-
-  fn encode<C: JsonCodec>(&self, _codec: &C) -> Result<EncodedRequest, EncodeError> {
-    let req = &self.request;
-    if req.order_id().is_none() && req.orig_client_order_id().is_none() {
-      return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
-        "orderId or origClientOrderId is required",
-      )));
-    }
-    let mut q = QueryBuilder::new();
-    q.push_str("symbol", req.symbol().as_str());
-    if let Some(id) = req.order_id() {
-      q.push_i64("orderId", id.get());
-    }
-    if let Some(cid) = req.orig_client_order_id() {
-      q.push_str("origClientOrderId", cid.as_str());
-    }
-    if let Some(qty) = req.quantity() {
-      q.push_display("quantity", qty);
-    }
-    if let Some(offset) = req.chase_offset() {
-      q.push_display("chaseOffset", offset);
-    }
-    if let Some(max_off) = req.max_chase_offset() {
-      q.push_display("maxChaseOffset", max_off);
-    }
-    if let Some(max_off_type) = req.max_chase_offset_type() {
-      q.push_str("maxChaseOffsetType", max_off_type.as_str());
-    }
-    if let Some(win) = req.nonce_window() {
-      q.push_u16("nonceWindow", win.as_millis());
-    }
-    Ok(EncodedRequest::new(
-      EndpointHost::FuturesRest,
-      HttpMethod::Post,
-      Utf8Bytes::from_static("/fapi/v3/updateChase"),
-      EncodedBody::FormUrlEncoded(q.into_query().into_bytes()),
-      AuthRequirement::AgentSigned,
-      1,
-      false,
-    ))
-  }
-
-  fn decode<C: JsonCodec>(
-    &self,
-    status: u16,
-    body: &[u8],
-    codec: &C,
-  ) -> Result<Self::Response, DecodeError> {
-    decode_aster_response(status, body, codec)
-  }
-}
-
-/// `POST /fapi/v3/placeStrategyOrder` — places an `OTO`, `OCO`, or `OTOCO` composite strategy.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
-#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
-pub struct PlaceStrategyOrder {
-  /// Composite strategy order request.
-  request: StrategyOrderRequest,
-}
-
-impl HttpOperation for PlaceStrategyOrder {
-  type Response = OrderResponse;
-
-  fn encode<C: JsonCodec>(&self, codec: &C) -> Result<EncodedRequest, EncodeError> {
-    let req = &self.request;
-    if req.orders().is_empty() {
-      return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
-        "strategy order requires at least one leg",
-      )));
-    }
-    for leg in req.orders() {
-      validate_futures_order(leg)?;
-    }
-    if let Some(fee_rate) = req.fee_rate()
-      && (fee_rate.is_negative() || fee_rate > MAX_FUTURES_BUILDER_FEE_RATE)
-    {
-      return Err(EncodeError::InvalidBuilderFee(InvalidBuilderFeeError::new(
-        fee_rate,
-        MAX_FUTURES_BUILDER_FEE_RATE,
-      )));
-    }
-    let orders_json = codec.encode_vec(req.orders())?;
-    let orders_str = core::str::from_utf8(&orders_json).unwrap_or("[]");
-    let mut q = QueryBuilder::new();
-    q.push_str("symbol", req.symbol().as_str());
-    q.push_str("strategyType", req.strategy_type().as_str());
-    q.push_str("orders", orders_str);
-    if let Some(builder) = req.builder() {
-      q.push_str("builder", builder.as_str());
-    }
-    if let Some(fee_rate) = req.fee_rate() {
-      q.push_display("feeRate", fee_rate);
-    }
-    if let Some(win) = req.nonce_window() {
-      q.push_u16("nonceWindow", win.as_millis());
-    }
-    Ok(EncodedRequest::new(
-      EndpointHost::FuturesRest,
-      HttpMethod::Post,
-      Utf8Bytes::from_static("/fapi/v3/placeStrategyOrder"),
-      EncodedBody::FormUrlEncoded(q.into_query().into_bytes()),
-      AuthRequirement::AgentSigned,
-      1,
-      false,
     ))
   }
 
@@ -2015,7 +1879,22 @@ impl HttpOperation for GetLeverageBrackets {
     body: &[u8],
     codec: &C,
   ) -> Result<Self::Response, DecodeError> {
-    decode_aster_response(status, body, codec)
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum BracketResponse {
+      List(ThinVec<LeverageBracket>),
+      Single(LeverageBracket),
+    }
+
+    match decode_aster_response(status, body, codec)? {
+      BracketResponse::List(brackets) => Ok(brackets),
+      BracketResponse::Single(bracket) if self.symbol.is_some() => {
+        Ok(ThinVec::from(std::vec![bracket]))
+      }
+      BracketResponse::Single(_) => Err(DecodeError::Json(JsonError::new(
+        "unfiltered leverage brackets response must be a list",
+      ))),
+    }
   }
 }
 
@@ -2093,7 +1972,7 @@ impl HttpOperation for SetMmpConfig {
       EncodedBody::FormUrlEncoded(q.into_query().into_bytes()),
       AuthRequirement::AgentSigned,
       1,
-      true,
+      false,
     ))
   }
 
@@ -2103,7 +1982,7 @@ impl HttpOperation for SetMmpConfig {
     body: &[u8],
     codec: &C,
   ) -> Result<Self::Response, DecodeError> {
-    decode_aster_empty(status, body, codec)
+    decode_mmp_empty(status, body, codec)
   }
 }
 
@@ -2138,11 +2017,30 @@ impl HttpOperation for GetMmpConfig {
     body: &[u8],
     codec: &C,
   ) -> Result<Self::Response, DecodeError> {
-    decode_aster_response(status, body, codec)
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum MmpResponse {
+      Object(Named<MmpConfig>),
+      List([Named<MmpConfig>; 1]),
+    }
+
+    let config = match decode_aster_response(status, body, codec)? {
+      MmpResponse::Object(Named(config)) | MmpResponse::List([Named(config)]) => config,
+    };
+    if !config
+      .symbol()
+      .as_str()
+      .eq_ignore_ascii_case(self.symbol.as_str())
+    {
+      return Err(DecodeError::Json(JsonError::new(
+        "MMP configuration symbol does not match request",
+      )));
+    }
+    Ok(config)
   }
 }
 
-/// `DELETE /fapi/v3/mmp` — resets a tripped Market Maker Protection freeze for a symbol.
+/// `POST /fapi/v3/mmpReset` — resets a tripped Market Maker Protection freeze for a symbol.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(new(const, attrs(inline)), get(const, attrs(inline)))]
 pub struct ResetMmp {
@@ -2158,12 +2056,12 @@ impl HttpOperation for ResetMmp {
     q.push_str("symbol", self.symbol.as_str());
     Ok(EncodedRequest::new(
       EndpointHost::FuturesRest,
-      HttpMethod::Delete,
-      utf8_from_string(q.finish("/fapi/v3/mmp")),
-      EncodedBody::Empty,
+      HttpMethod::Post,
+      Utf8Bytes::from_static("/fapi/v3/mmpReset"),
+      EncodedBody::FormUrlEncoded(q.into_query().into_bytes()),
       AuthRequirement::AgentSigned,
       1,
-      true,
+      false,
     ))
   }
 
@@ -2173,7 +2071,7 @@ impl HttpOperation for ResetMmp {
     body: &[u8],
     codec: &C,
   ) -> Result<Self::Response, DecodeError> {
-    decode_aster_empty(status, body, codec)
+    decode_mmp_empty(status, body, codec)
   }
 }
 
@@ -2206,8 +2104,8 @@ impl HttpOperation for WalletTransfer {
       Utf8Bytes::from_static("/fapi/v3/asset/wallet/transfer"),
       EncodedBody::FormUrlEncoded(q.into_query().into_bytes()),
       AuthRequirement::AgentSigned,
-      5,
-      true,
+      50,
+      false,
     ))
   }
 
@@ -2236,7 +2134,7 @@ impl HttpOperation for CreateListenKey {
       EncodedBody::Empty,
       AuthRequirement::AgentSigned,
       1,
-      true,
+      false,
     ))
   }
 
@@ -2265,7 +2163,7 @@ impl HttpOperation for KeepaliveListenKey {
       EncodedBody::Empty,
       AuthRequirement::AgentSigned,
       1,
-      true,
+      false,
     ))
   }
 
@@ -2294,7 +2192,7 @@ impl HttpOperation for CloseListenKey {
       EncodedBody::Empty,
       AuthRequirement::AgentSigned,
       1,
-      true,
+      false,
     ))
   }
 

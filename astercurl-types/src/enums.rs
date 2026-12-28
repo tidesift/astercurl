@@ -1108,19 +1108,21 @@ open_str_enum_impls!(IncomeType, "an income type string");
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(is(attrs(inline)), unwrap(attrs(inline)), try_unwrap(attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(from = "Utf8Bytes", into = "Utf8Bytes"))]
 #[non_exhaustive]
 pub enum BatchTransferStatus {
-  /// Queued for L1 submission (`"PENDING"`).
+  /// Queued for L1 submission (`"I"`).
   Pending,
-  /// In-flight on Aster Chain (`"PROCESSING"`).
+  /// In-flight on Aster Chain (`"P"`).
   Processing,
-  /// All transfer legs confirmed (`"SUCCESS"`).
+  /// All transfer legs confirmed (`"S"`).
   Success,
-  /// Subset of transfer legs succeeded (`"PARTIAL_SUCCESS"`).
+  /// Subset of transfer legs succeeded (`"M"`).
   PartialSuccess,
-  /// Transfer batch failed (`"FAILED"`).
+  /// Transfer batch failed (`"F"`).
   Failed,
-  /// Unrecognized wire value (rejected under `strict-serde`).
+  /// Unrecognized wire value.
   Other(Utf8Bytes),
 }
 
@@ -1130,29 +1132,107 @@ impl BatchTransferStatus {
   #[inline]
   pub fn as_str(&self) -> &str {
     match self {
-      Self::Pending => "PENDING",
-      Self::Processing => "PROCESSING",
-      Self::Success => "SUCCESS",
-      Self::PartialSuccess => "PARTIAL_SUCCESS",
-      Self::Failed => "FAILED",
+      Self::Pending => "I",
+      Self::Processing => "P",
+      Self::Success => "S",
+      Self::PartialSuccess => "M",
+      Self::Failed => "F",
       Self::Other(s) => s.as_str(),
     }
   }
 
   fn from_known_str(s: &str) -> Option<Self> {
     match s {
-      "PENDING" => Some(Self::Pending),
-      "PROCESSING" => Some(Self::Processing),
-      "SUCCESS" => Some(Self::Success),
-      "PARTIAL_SUCCESS" => Some(Self::PartialSuccess),
-      "FAILED" => Some(Self::Failed),
+      "I" => Some(Self::Pending),
+      "P" => Some(Self::Processing),
+      "S" => Some(Self::Success),
+      "M" => Some(Self::PartialSuccess),
+      "F" => Some(Self::Failed),
       _ => None,
     }
   }
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
-open_str_enum_impls!(BatchTransferStatus, "a batch transfer status string");
+impl From<Utf8Bytes> for BatchTransferStatus {
+  fn from(value: Utf8Bytes) -> Self {
+    Self::from_known_str(value.as_str()).unwrap_or(Self::Other(value))
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl From<&str> for BatchTransferStatus {
+  fn from(value: &str) -> Self {
+    Self::from_known_str(value).unwrap_or_else(|| Self::Other(Utf8Bytes::copy_from_str(value)))
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl From<std::string::String> for BatchTransferStatus {
+  fn from(value: std::string::String) -> Self {
+    Self::from(crate::utf8_from_string(value))
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl From<BatchTransferStatus> for Utf8Bytes {
+  fn from(value: BatchTransferStatus) -> Self {
+    match value {
+      BatchTransferStatus::Other(value) => value,
+      known => Utf8Bytes::copy_from_str(known.as_str()),
+    }
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl core::fmt::Display for BatchTransferStatus {
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    f.write_str(self.as_str())
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl AsRef<str> for BatchTransferStatus {
+  fn as_ref(&self) -> &str {
+    self.as_str()
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl core::str::FromStr for BatchTransferStatus {
+  type Err = core::convert::Infallible;
+  fn from_str(s: &str) -> Result<Self, Self::Err> {
+    Ok(Self::from(s))
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl PartialEq<str> for BatchTransferStatus {
+  fn eq(&self, other: &str) -> bool {
+    self.as_str() == other
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl PartialEq<&str> for BatchTransferStatus {
+  fn eq(&self, other: &&str) -> bool {
+    self.as_str() == *other
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl PartialEq<BatchTransferStatus> for str {
+  fn eq(&self, other: &BatchTransferStatus) -> bool {
+    self == other.as_str()
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl PartialEq<BatchTransferStatus> for &str {
+  fn eq(&self, other: &BatchTransferStatus) -> bool {
+    *self == other.as_str()
+  }
+}
 
 /// Execution report event type (`x` field inside WebSocket `ORDER_TRADE_UPDATE`).
 #[cfg(any(feature = "std", feature = "alloc"))]

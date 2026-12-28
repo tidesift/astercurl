@@ -102,10 +102,11 @@ impl ApiErrorResponse {
     self.error.code().is_nonce_window_expired()
   }
 
-  /// Returns `true` if execution outcome is uncertain (`-1006`, `-1007`, or HTTP `503`).
+  /// Returns `true` if execution outcome is uncertain (HTTP `408`, statuses of `500` or higher,
+  /// or Aster execution-unknown codes `-1006` or `-1007`).
   #[inline]
   pub const fn is_execution_unknown(&self) -> bool {
-    self.status == 503 || self.error.code().is_execution_unknown()
+    self.status == 408 || self.status >= 500 || self.error.code().is_execution_unknown()
   }
 }
 
@@ -173,6 +174,9 @@ pub enum DecodeError {
   /// Expected UTF-8 payload contained invalid bytes.
   #[error("invalid UTF-8 payload: {0}")]
   InvalidUtf8(Utf8Bytes),
+  /// A syntactically valid response lacked required operation-specific information.
+  #[error("invalid response: {0}")]
+  InvalidResponse(Utf8Bytes),
 }
 
 /// Error returned by the zero-crypto AsterDEX V3 signing boundary.
@@ -180,6 +184,24 @@ pub enum DecodeError {
 #[view(is(attrs(inline)))]
 #[non_exhaustive]
 pub enum SigningError {
+  /// This operation requires the account owner's authorization.
+  #[error("this operation requires main-wallet authorization")]
+  MainWalletRequired,
+  /// A guarded cancellation omitted the nonce of the original placement.
+  #[error("guarded cancellation requires the original order nonce")]
+  MissingOriginalNonce,
+  /// An operation already specifies a different nonce.
+  #[error("the request nonce must match the signing nonce")]
+  ConflictingNonce,
+  /// The encoded request deadline is outside the supported millisecond range.
+  #[error("nonceWindow must be an integer in 1..=60000 milliseconds")]
+  InvalidNonceWindow,
+  /// The request deadline and the signing argument disagree.
+  #[error("the request nonceWindow must match the signing nonceWindow")]
+  ConflictingNonceWindow,
+  /// The given parameters cannot be represented by a single canonical signing string.
+  #[error("invalid or conflicting AsterDEX signing parameters")]
+  InvalidParameters,
   /// Signature string was not a valid `0x`-prefixed 65-byte ECDSA hex string (130 hex chars).
   #[error("invalid 65-byte 0x-prefixed ECDSA signature hex")]
   InvalidSignature,

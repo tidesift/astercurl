@@ -11,15 +11,14 @@ use crate::{decimal::Decimal, ids::TimestampMs};
 #[cfg(any(feature = "std", feature = "alloc"))]
 use crate::{
   enums::{
-    ChaseOffsetType, ChaseQuantityUnit, ContractType, IncomeType, MarginType, NewOrderRespType,
-    OrderSide, OrderStatus, OrderType, PegPriceType, PositionSide, RateLimitInterval,
-    RateLimitType, StpMode, StrategyType, SymbolStatus, TimeInForce, WalletTransferKind,
-    WorkingType,
+    ContractType, IncomeType, MarginType, NewOrderRespType, OrderSide, OrderStatus, OrderType,
+    PegPriceType, PositionSide, RateLimitInterval, RateLimitType, StpMode, SymbolStatus,
+    TimeInForce, WalletTransferKind, WorkingType,
   },
   error::ErrorCode,
   ids::{
-    AggTradeId, Asset, ClientOrderId, ClientTranId, EvmAddress, ListenKey, NonceWindow, OrderId,
-    Symbol, TradeId, UpdateId,
+    AggTradeId, Asset, ClientOrderId, ClientTranId, EvmAddress, ListenKey, NonceUs, NonceWindow,
+    OrderId, Symbol, TradeId, UpdateId,
   },
   rest::builder::BuilderFeeParams,
 };
@@ -1196,6 +1195,9 @@ pub struct ModifyOrderRequest {
 pub struct GuardedCancelOrderRequest {
   /// Target futures symbol.
   symbol: Symbol,
+  /// The nonce used when the order was originally placed, in microseconds.
+  #[cfg_attr(feature = "serde", serde(rename = "nonce"))]
+  original_nonce: NonceUs,
   /// Exchange order ID to cancel.
   #[view(option, default(value = None))]
   #[cfg_attr(
@@ -1219,238 +1221,28 @@ pub struct GuardedCancelOrderRequest {
   nonce_window: Option<NonceWindow>,
 }
 
-/// Request payload for `POST /fapi/v3/chase` (BBO-pegged auto-tracking GTX order).
 #[cfg(any(feature = "std", feature = "alloc"))]
-#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
-#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
-#[view(
-  new(const, attrs(inline)),
-  with(attrs(inline)),
-  get(const, attrs(inline))
-)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
-#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
-pub struct ChaseOrderRequest {
-  /// Target futures symbol.
-  symbol: Symbol,
-  /// Order direction (`BUY` or `SELL`).
-  side: OrderSide,
-  /// Chase order quantity denominated in `quantity_unit`.
-  quantity: Decimal,
-  /// Quantity denomination (`BASE` or `QUOTE`).
-  quantity_unit: ChaseQuantityUnit,
-  /// Position side (`BOTH`, `LONG`, or `SHORT`).
-  #[view(option, default(value = None))]
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  position_side: Option<PositionSide>,
-  /// Restrict order to only reducing an existing position.
-  #[view(option, default(value = None))]
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  reduce_only: Option<bool>,
-  /// Distance maintained behind best bid (for buys) or above best ask (for sells).
-  #[view(option, default(value = None))]
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  chase_offset: Option<Decimal>,
-  /// Maximum allowed price drift before the chase order auto-cancels (`OFFSET_CANCELLED`).
-  #[view(option, default(value = None))]
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  max_chase_offset: Option<Decimal>,
-  /// Interpretation of `max_chase_offset` (`ABSOLUTE` or `PERCENTAGE`).
-  #[view(option, default(value = None))]
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  max_chase_offset_type: Option<ChaseOffsetType>,
-  /// Client-assigned order identifier.
-  #[view(option, default(value = None))]
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  new_client_order_id: Option<ClientOrderId>,
-  /// Self-trade prevention mode.
-  #[view(option, default(value = None))]
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  stp_mode: Option<StpMode>,
-  /// Aster Code authorized builder EVM address.
-  #[view(option, default(value = None))]
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  builder: Option<EvmAddress>,
-  /// Aster Code builder fee rate fraction.
-  #[view(option, default(value = None))]
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  fee_rate: Option<Decimal>,
-  /// Optional V3 agent `nonceWindow` validity duration (`1..=60_000` ms).
-  #[view(option, default(value = None))]
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  nonce_window: Option<NonceWindow>,
-}
+mod chase;
 
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl ChaseOrderRequest {
-  /// Attaches validated [`BuilderFeeParams`] (`builder` and `fee_rate`) to this chase request.
-  #[inline]
-  #[must_use]
-  pub fn with_builder_fee(mut self, params: &BuilderFeeParams) -> Self {
-    self.builder = Some(params.builder().clone());
-    self.fee_rate = Some(params.fee_rate());
-    self
-  }
-}
-
-/// Request payload for `POST /fapi/v3/updateChase` (modify an active Chase order).
-#[cfg(any(feature = "std", feature = "alloc"))]
-#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
-#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
-#[view(
-  new(const, attrs(inline)),
-  with(attrs(inline)),
-  get(const, attrs(inline))
-)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
-#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
-pub struct UpdateChaseRequest {
-  /// Target futures symbol.
-  symbol: Symbol,
-  /// Exchange order ID of the active chase order.
-  #[view(option, default(value = None))]
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  order_id: Option<OrderId>,
-  /// Original client order ID of the active chase order.
-  #[view(option, default(value = None))]
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  orig_client_order_id: Option<ClientOrderId>,
-  /// Updated order quantity.
-  #[view(option, default(value = None))]
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  quantity: Option<Decimal>,
-  /// Updated BBO chase offset.
-  #[view(option, default(value = None))]
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  chase_offset: Option<Decimal>,
-  /// Updated maximum chase deviation threshold.
-  #[view(option, default(value = None))]
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  max_chase_offset: Option<Decimal>,
-  /// Updated maximum chase offset calculation mode.
-  #[view(option, default(value = None))]
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  max_chase_offset_type: Option<ChaseOffsetType>,
-  /// Optional V3 agent `nonceWindow` validity duration (`1..=60_000` ms).
-  #[view(option, default(value = None))]
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  nonce_window: Option<NonceWindow>,
-}
-
-/// Strategy order placement request for `POST /fapi/v3/placeStrategyOrder` (`OTO` / `OCO` / `OTOCO`).
-#[cfg(any(feature = "std", feature = "alloc"))]
-#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
-#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
-#[view(
-  new(const, attrs(inline)),
-  with(attrs(inline)),
-  get(const, attrs(inline))
-)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
-#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
-pub struct StrategyOrderRequest {
-  /// Target futures symbol.
-  symbol: Symbol,
-  /// Strategy composition type (`OTO`, `OCO`, `OTOCO`, `CHASE`).
-  strategy_type: StrategyType,
-  /// Constituent order legs for the strategy.
-  #[view(get(const = false))]
-  orders: ThinVec<NewOrderRequest>,
-  /// Aster Code authorized builder EVM address.
-  #[view(option, default(value = None))]
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  builder: Option<EvmAddress>,
-  /// Aster Code builder fee rate fraction.
-  #[view(option, default(value = None))]
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  fee_rate: Option<Decimal>,
-  /// Optional V3 agent `nonceWindow` validity duration (`1..=60_000` ms).
-  #[view(option, default(value = None))]
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  nonce_window: Option<NonceWindow>,
-}
+pub use chase::{
+  ChaseOrderRequest, ChaseOrderResponse, QueryChaseRequest, StrategyId, UpdateChaseRequest,
+  UpdateChaseResponse,
+};
 
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl StrategyOrderRequest {
-  /// Attaches validated [`BuilderFeeParams`] (`builder` and `fee_rate`) to this strategy request.
-  #[inline]
-  #[must_use]
-  pub fn with_builder_fee(mut self, params: &BuilderFeeParams) -> Self {
-    self.builder = Some(params.builder().clone());
-    self.fee_rate = Some(params.fee_rate());
-    self
-  }
-}
+mod strategy;
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub use strategy::{
+  StrategyOrderRequest, StrategyOrderResponse, StrategySecurityType, StrategySubOrder,
+};
 
 /// Futures order response returned by `POST`/`PUT`/`GET`/`DELETE /fapi/v3/order`,
-/// `openOrder`, `openOrders`, `allOrders`, `chase`, and strategy endpoints.
+/// `openOrder`, `openOrders`, and `allOrders`.
 ///
 /// **Live-verified wire quirk:** `pegPriceType` and `stpMode` return `""` when unset and normalize
-/// to `None` on deserialization. Strategy sanity failures may return HTTP 200 with a populated
-/// `failure_code` (for example, `-4142`) and `failure_reason`.
+/// to `None` on deserialization.
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
@@ -1469,8 +1261,12 @@ pub struct OrderResponse {
   client_order_id: ClientOrderId,
   /// Limit price (`"0"` for market orders).
   price: Decimal,
-  /// Volume-weighted average fill price.
-  avg_price: Decimal,
+  /// Volume-weighted average fill price, when supplied by the endpoint.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  avg_price: Option<Decimal>,
   /// Original requested order quantity.
   orig_qty: Decimal,
   /// Cumulative executed base quantity.
@@ -1490,8 +1286,12 @@ pub struct OrderResponse {
   order_type: OrderType,
   /// Whether the order is reduce-only.
   reduce_only: bool,
-  /// Whether this is a close-position trigger order.
-  close_position: bool,
+  /// Whether this is a close-position trigger order, when supplied by the endpoint.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  close_position: Option<bool>,
   /// Order direction (`BUY` or `SELL`).
   side: OrderSide,
   /// Position side (`BOTH`, `LONG`, or `SHORT`).
@@ -1818,8 +1618,12 @@ pub struct AccountTrade {
   qty: Decimal,
   /// Realized PnL from this fill.
   realized_pnl: Decimal,
-  /// Margin asset used for this trade.
-  margin_asset: Asset,
+  /// Margin asset used for this trade, when supplied by the venue.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  margin_asset: Option<Asset>,
   /// Executed quote notional value.
   quote_qty: Decimal,
   /// Trading commission paid.

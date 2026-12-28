@@ -3,7 +3,8 @@
 
 #[cfg(feature = "serde")]
 use astercurl_proto::{
-  AgentCredentials, AgentSigner, HttpOperation, JsonCodec, SerdeJson, sign_agent_request,
+  AgentCredentials, AgentSigner, EndpointHost, HttpOperation, JsonCodec, SerdeJson,
+  sign_agent_request,
 };
 use astercurl_proto::{
   AsterResponseHeaders, DecodeError, EncodeError, EncodedRequest, EndpointConfigError,
@@ -58,6 +59,67 @@ pub enum HttpClientError<E> {
   /// Decoding the HTTP response status or body failed, retaining the full [`RawHttpResponse`].
   #[error("failed to decode AsterDEX HTTP response: {0}")]
   Decode(#[from] FailedResponse<DecodeError>),
+}
+
+/// What is known about the execution of a failed HTTP operation.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ExecutionDisposition {
+  /// The operation was refused locally before it was handed to the transport.
+  NotSent,
+  /// The operation may have executed; reconcile its outcome before trying again.
+  Unknown,
+  /// The venue returned a definite rejection in a structured API error.
+  Answer,
+}
+
+impl<E> HttpClientError<E> {
+  /// Classifies the execution outcome without discarding the error or any raw response.
+  ///
+  /// After transport handoff, missing or undecodable answers are uncertain. HTTP 408, statuses of
+  /// 500 or higher, and the Aster execution-unknown codes remain uncertain even when the error body
+  /// is structured.
+  pub fn disposition(&self) -> ExecutionDisposition {
+    match self {
+      Self::EndpointConfig(_)
+      | Self::Options(_)
+      | Self::Encode(_)
+      | Self::Signing(_)
+      | Self::MissingAgentSigner => ExecutionDisposition::NotSent,
+      Self::Transport(_) => ExecutionDisposition::Unknown,
+      Self::Decode(failure) => match failure.error() {
+        DecodeError::Api(error)
+          if failure.response().status_code() == error.status()
+            && !error.is_execution_unknown() =>
+        {
+          ExecutionDisposition::Answer
+        }
+        _ => ExecutionDisposition::Unknown,
+      },
+    }
+  }
+}
+
+#[cfg(all(test, feature = "serde"))]
+mod tests;
+
+#[cfg(feature = "serde")]
+fn prepare_agent_request(
+  request: EncodedRequest,
+  creds: &AgentCredentials,
+  network: Network,
+  nonce: NonceUs,
+  nonce_window: Option<NonceWindow>,
+  signer: &impl AgentSigner,
+) -> Result<EncodedRequest, SigningError> {
+  if request.requires_agent_signature() {
+    sign_agent_request(request, creds, network, nonce, nonce_window, signer)
+  } else if request.host() == EndpointHost::ChainRest && request.requires_main_wallet_signature() {
+    // Chain transfer authorization already binds the source wallet and nonce.
+    Err(SigningError::MainWalletRequired)
+  } else {
+    Ok(request)
+  }
 }
 
 /// Converts a protocol-layer [`EncodedRequest`] into a wire-ready [`RawHttpRequest`] targeting
@@ -210,6 +272,7 @@ impl<T: SyncHttpTransport> SyncHttpClient<T> {
   /// [`HttpOperation`] using the default JSON codec and delegated V3 [`AgentSigner`], returning
   /// an [`http::Response`](Response) whose body is `Op::Response` alongside the response status,
   /// version, and headers.
+  /// Submit Chain transfers with [`execute`](Self::execute) and source-wallet authorization.
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -231,6 +294,7 @@ impl<T: SyncHttpTransport> SyncHttpClient<T> {
   /// [`HttpOperation`] using a custom [`JsonCodec`] and delegated V3 [`AgentSigner`], returning
   /// an [`http::Response`](Response) whose body is `Op::Response` alongside the response status,
   /// version, and headers.
+  /// Submit Chain transfers with [`execute_with_codec`](Self::execute_with_codec) and source-wallet authorization.
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -245,19 +309,14 @@ impl<T: SyncHttpTransport> SyncHttpClient<T> {
     signer: &S,
     codec: &C,
   ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
-    let encoded = operation.encode(codec)?;
-    let request = if encoded.requires_agent_signature() {
-      sign_agent_request(
-        encoded,
-        creds,
-        self.endpoints.network(),
-        nonce,
-        nonce_window,
-        signer,
-      )?
-    } else {
-      encoded
-    };
+    let request = prepare_agent_request(
+      operation.encode(codec)?,
+      creds,
+      self.endpoints.network(),
+      nonce,
+      nonce_window,
+      signer,
+    )?;
     let response = self.send_encoded(request)?;
     Ok(response.decode_with(|raw| operation.decode(raw.status_code(), raw.body(), codec))?)
   }
@@ -383,6 +442,7 @@ impl<T: AsyncHttpTransport> AsyncHttpClient<T> {
   /// typed [`HttpOperation`] using the default JSON codec and delegated V3 [`AgentSigner`],
   /// returning an [`http::Response`](Response) whose body is `Op::Response` alongside the response
   /// status, version, and headers.
+  /// Submit Chain transfers with [`execute`](Self::execute) and source-wallet authorization.
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -406,6 +466,7 @@ impl<T: AsyncHttpTransport> AsyncHttpClient<T> {
   /// typed [`HttpOperation`] using a custom [`JsonCodec`] and delegated V3 [`AgentSigner`],
   /// returning an [`http::Response`](Response) whose body is `Op::Response` alongside the response
   /// status, version, and headers.
+  /// Submit Chain transfers with [`execute_with_codec`](Self::execute_with_codec) and source-wallet authorization.
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -420,19 +481,14 @@ impl<T: AsyncHttpTransport> AsyncHttpClient<T> {
     signer: &S,
     codec: &C,
   ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
-    let encoded = operation.encode(codec)?;
-    let request = if encoded.requires_agent_signature() {
-      sign_agent_request(
-        encoded,
-        creds,
-        self.endpoints.network(),
-        nonce,
-        nonce_window,
-        signer,
-      )?
-    } else {
-      encoded
-    };
+    let request = prepare_agent_request(
+      operation.encode(codec)?,
+      creds,
+      self.endpoints.network(),
+      nonce,
+      nonce_window,
+      signer,
+    )?;
     let response = self.send_encoded(request).await?;
     Ok(response.decode_with(|raw| operation.decode(raw.status_code(), raw.body(), codec))?)
   }

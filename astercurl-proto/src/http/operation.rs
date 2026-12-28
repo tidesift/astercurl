@@ -21,6 +21,31 @@ use crate::error::{ApiErrorResponse, DecodeError, EncodeError};
 #[cfg(any(feature = "std", feature = "alloc"))]
 use crate::network::EndpointHost;
 
+/// Deserializes a value only from a map, never from a positional sequence.
+#[cfg(all(feature = "serde", any(feature = "std", feature = "alloc")))]
+pub(super) struct Named<T>(pub(super) T);
+
+#[cfg(all(feature = "serde", any(feature = "std", feature = "alloc")))]
+impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for Named<T> {
+  fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    struct MapVisitor<T>(core::marker::PhantomData<T>);
+
+    impl<'de, T: serde::Deserialize<'de>> serde::de::Visitor<'de> for MapVisitor<T> {
+      type Value = Named<T>;
+
+      fn expecting(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.write_str("an object with named fields")
+      }
+
+      fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        T::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(Named)
+      }
+    }
+
+    deserializer.deserialize_map(MapVisitor(core::marker::PhantomData))
+  }
+}
+
 /// Authentication class required by an AsterDEX V3 REST operation.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
 #[view(view = copy, as_str(attrs(inline)), is(attrs(inline)))]
@@ -99,8 +124,8 @@ pub trait HttpOperation {
   ) -> Result<Self::Response, DecodeError>;
 }
 
-/// Decodes a standard AsterDEX V3 JSON response body, mapping non-2xx `{"code": -XXXX, "msg": ...}`
-/// payloads to [`DecodeError::Api`] and unstructured non-2xx bodies to [`DecodeError::HttpStatus`].
+/// Decodes an AsterDEX response, recognizing negative `code` and `msg` errors before attempting
+/// the success type. Unstructured non-2xx bodies produce [`DecodeError::HttpStatus`].
 #[cfg(all(feature = "serde", any(feature = "std", feature = "alloc")))]
 #[cfg_attr(
   docsrs,
@@ -111,13 +136,61 @@ pub fn decode_aster_response<C: JsonCodec, T: DeserializeOwned>(
   body: &[u8],
   codec: &C,
 ) -> Result<T, DecodeError> {
-  if !is_success_status(status) {
-    let trimmed = trim_ascii_whitespace(body);
-    if !trimmed.is_empty()
-      && let Ok(api_err) = codec.decode_slice::<ApiError>(trimmed)
-    {
-      return Err(DecodeError::Api(ApiErrorResponse::new(status, api_err)));
+  #[derive(serde::Deserialize)]
+  #[serde(untagged)]
+  enum ErrorNumber {
+    Integer(i64),
+    String(Utf8Bytes),
+  }
+
+  impl ErrorNumber {
+    fn is_negative(&self) -> bool {
+      match self {
+        Self::Integer(value) => *value < 0,
+        Self::String(value) => value.as_str().parse::<i128>().is_ok_and(|value| value < 0),
+      }
     }
+
+    fn value(&self) -> Option<i32> {
+      match self {
+        Self::Integer(value) => i32::try_from(*value).ok(),
+        Self::String(value) => value.as_str().parse().ok(),
+      }
+    }
+  }
+
+  // Error objects can carry additional fields even when strict response decoding is enabled.
+  #[derive(serde::Deserialize)]
+  struct ErrorProbe {
+    code: ErrorNumber,
+  }
+
+  #[derive(serde::Deserialize)]
+  struct ErrorEnvelope {
+    code: ErrorNumber,
+    msg: Utf8Bytes,
+  }
+
+  let trimmed = trim_ascii_whitespace(body);
+  if !trimmed.is_empty()
+    && let Ok(Named(probe)) = codec.decode_slice::<Named<ErrorProbe>>(trimmed)
+    && probe.code.is_negative()
+  {
+    let Some(code) = probe.code.value() else {
+      return Err(DecodeError::InvalidResponse(Utf8Bytes::from_static(
+        "invalid API error code",
+      )));
+    };
+    let Named(error) = codec.decode_slice::<Named<ErrorEnvelope>>(trimmed)?;
+    if error.code.value() != Some(code) {
+      return Err(DecodeError::InvalidResponse(Utf8Bytes::from_static(
+        "inconsistent API error code",
+      )));
+    }
+    let api_err = ApiError::new(code.into(), error.msg);
+    return Err(DecodeError::Api(ApiErrorResponse::new(status, api_err)));
+  }
+  if !is_success_status(status) {
     return Err(DecodeError::HttpStatus(HttpStatusError::from_bytes(
       status, body,
     )));
@@ -126,7 +199,7 @@ pub fn decode_aster_response<C: JsonCodec, T: DeserializeOwned>(
 }
 
 /// Decodes a void AsterDEX V3 endpoint response, accepting empty bodies, `{}`, or `null` on HTTP
-/// 2xx while preserving structured [`DecodeError::Api`] decoding on non-2xx responses.
+/// 2xx while preserving structured [`DecodeError::Api`] decoding on any status.
 #[cfg(all(feature = "serde", any(feature = "std", feature = "alloc")))]
 #[cfg_attr(
   docsrs,

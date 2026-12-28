@@ -16,6 +16,9 @@ use crate::{
   },
 };
 
+#[cfg(all(test, feature = "serde"))]
+mod tests;
+
 /// Maximum Aster Code builder fee rate allowed for Futures V3 orders (`0.001` = 10 bps).
 pub const MAX_FUTURES_BUILDER_FEE_RATE: Decimal = Decimal::from_parts(1, 0, 0, false, 3);
 
@@ -281,7 +284,7 @@ pub struct BuilderUserTrade {
   /// Futures trading symbol.
   symbol: Symbol,
   /// Trade fill identifier.
-  id: TradeId,
+  trade_id: TradeId,
   /// Associated order identifier.
   order_id: OrderId,
   /// Order direction (`BUY` or `SELL`).
@@ -290,16 +293,25 @@ pub struct BuilderUserTrade {
   price: Decimal,
   /// Fill base quantity.
   qty: Decimal,
+  /// Base asset.
+  base_asset: Asset,
+  /// Exchange-provided base asset classification.
+  #[view(get(const = false))]
+  base_type: Utf8Bytes,
+  /// Quote asset.
+  quote_asset: Asset,
+  /// Whether the active side was buying.
+  active_buy: bool,
   /// Fill quote notional value.
-  quote_qty: Decimal,
-  /// Realized PnL from this fill.
-  realized_pnl: Decimal,
+  total_quota: Decimal,
+  /// Realized profit from this fill.
+  realized_profit: Decimal,
   /// Margin asset ticker.
   margin_asset: Asset,
-  /// Protocol trading commission paid.
-  commission: Decimal,
-  /// Commission asset ticker.
-  commission_asset: Asset,
+  /// Signed fee from the trader's perspective.
+  fee: Decimal,
+  /// Fee asset ticker.
+  fee_asset: Asset,
   /// Optional builder fee charged on this fill.
   #[cfg_attr(
     feature = "serde",
@@ -311,13 +323,23 @@ pub struct BuilderUserTrade {
   )]
   builder_fee: Option<Decimal>,
   /// Execution timestamp in Unix milliseconds.
-  time: TimestampMs,
+  insert_time: TimestampMs,
   /// Position side (`BOTH`, `LONG`, or `SHORT`).
   position_side: PositionSide,
-  /// `true` if user was on the buy side.
-  buyer: bool,
-  /// `true` if user was the resting maker.
-  maker: bool,
+}
+
+/// An address omitted from a builder report and the reason supplied by the exchange.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct BuilderPageError {
+  /// Omitted user address.
+  address: WalletAddress,
+  /// Exchange-provided explanation.
+  #[view(get(const = false))]
+  error_msg: Utf8Bytes,
 }
 
 /// Paginated response wrapper returned by Aster Code builder reporting endpoints
@@ -346,4 +368,18 @@ pub struct BuilderPage<T> {
   page_size: u32,
   /// Whether additional pages exist beyond `current_page`.
   has_more: bool,
+  /// Omitted user addresses and reasons, when the exchange supplied them.
+  #[view(skip(get))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  errors: Option<ThinVec<BuilderPageError>>,
+}
+
+impl<T> BuilderPage<T> {
+  /// Returns per-address errors, preserving the absence of the field.
+  pub fn errors(&self) -> Option<&[BuilderPageError]> {
+    self.errors.as_deref()
+  }
 }

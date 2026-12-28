@@ -3,8 +3,8 @@
 
 use astercurl_types::{
   AggTradeId, Asset, ChainId, ClientOrderId, Empty, InvalidBuilderFeeError,
-  InvalidClientOrderIdError, KlineInterval, OrderId, Symbol, ThinVec, TimestampMs, TradeId,
-  Utf8Bytes,
+  InvalidClientOrderIdError, KlineInterval, OrderId, StpMode, Symbol, ThinVec, TimestampMs,
+  TradeId, Utf8Bytes,
   rest::{
     builder::MAX_SPOT_BUILDER_FEE_RATE,
     chain::WithdrawFeeEstimate,
@@ -36,6 +36,9 @@ fn spot_depth_weight(limit: Option<u32>) -> u32 {
     _ => 50,
   }
 }
+
+#[cfg(test)]
+mod tests;
 
 /// `GET /api/v3/ping` — Spot V3 connectivity check.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Default)]
@@ -535,7 +538,13 @@ impl HttpOperation for PlaceSpotOrder {
       q.push_str("newOrderRespType", resp_type.as_str());
     }
     if let Some(stp) = req.stp_mode() {
-      q.push_str("stpMode", stp.as_str());
+      let value = match stp {
+        StpMode::None => 1,
+        StpMode::ExpireTaker => 2,
+        StpMode::ExpireMaker => 4,
+        StpMode::ExpireBoth => 8,
+      };
+      q.push_u64("selfTradingProtectionMode", value);
     }
     if let Some(builder) = req.builder() {
       q.push_str("builder", builder.as_str());
@@ -665,7 +674,7 @@ impl HttpOperation for CancelSpotOrder {
       EncodedBody::Empty,
       AuthRequirement::AgentSigned,
       1,
-      true,
+      false,
     ))
   }
 
@@ -831,7 +840,7 @@ impl HttpOperation for CreateSpotListenKey {
       EncodedBody::Empty,
       AuthRequirement::AgentSigned,
       1,
-      true,
+      false,
     ))
   }
 
@@ -860,7 +869,7 @@ impl HttpOperation for KeepaliveSpotListenKey {
       EncodedBody::Empty,
       AuthRequirement::AgentSigned,
       1,
-      true,
+      false,
     ))
   }
 
@@ -889,7 +898,7 @@ impl HttpOperation for CloseSpotListenKey {
       EncodedBody::Empty,
       AuthRequirement::AgentSigned,
       1,
-      true,
+      false,
     ))
   }
 

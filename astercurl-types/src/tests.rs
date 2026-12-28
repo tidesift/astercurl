@@ -757,7 +757,7 @@ mod alloc_tests {
     assert!(!OrderStatus::New.is_terminal());
     assert_eq!(IncomeType::from("BUILDER_FEE"), IncomeType::BuilderFee);
     assert_eq!(
-      BatchTransferStatus::from("PARTIAL_SUCCESS"),
+      BatchTransferStatus::from("M"),
       BatchTransferStatus::PartialSuccess
     );
 
@@ -892,8 +892,8 @@ mod alloc_tests {
     assert_eq!(chase.builder(), Some(&evm));
     assert_eq!(chase.fee_rate(), Some(MAX_FUTURES_BUILDER_FEE_RATE));
 
-    let strat = StrategyOrderRequest::new(sym.clone(), StrategyType::Oto, ThinVec::new())
-      .with_builder_fee(&params);
+    let strat =
+      StrategyOrderRequest::new(StrategyType::Oto, ThinVec::new()).with_builder_fee(&params);
     assert_eq!(strat.builder(), Some(&evm));
     assert_eq!(strat.fee_rate(), Some(MAX_FUTURES_BUILDER_FEE_RATE));
 
@@ -1057,11 +1057,11 @@ mod alloc_tests {
     );
     check_open_enum(
       &[
-        ("PENDING", BatchTransferStatus::Pending),
-        ("PROCESSING", BatchTransferStatus::Processing),
-        ("SUCCESS", BatchTransferStatus::Success),
-        ("PARTIAL_SUCCESS", BatchTransferStatus::PartialSuccess),
-        ("FAILED", BatchTransferStatus::Failed),
+        ("I", BatchTransferStatus::Pending),
+        ("P", BatchTransferStatus::Processing),
+        ("S", BatchTransferStatus::Success),
+        ("M", BatchTransferStatus::PartialSuccess),
+        ("F", BatchTransferStatus::Failed),
       ],
       "UNKNOWN_BATCH",
     );
@@ -1458,8 +1458,16 @@ mod serde_tests {
     );
 
     let gc_req: GuardedCancelOrderRequest =
-      serde_json::from_str(r#"{"symbol":"BTCUSDT","origClientOrderId":"cli-01"}"#).unwrap();
+      serde_json::from_str(r#"{"symbol":"BTCUSDT","nonce":100,"origClientOrderId":"cli-01"}"#)
+        .unwrap();
     assert_eq!(gc_req.symbol(), &Symbol::from("BTCUSDT"));
+    assert_eq!(gc_req.original_nonce(), NonceUs::new(100));
+    assert!(
+      serde_json::from_str::<GuardedCancelOrderRequest>(
+        r#"{"symbol":"BTCUSDT","origClientOrderId":"cli-01"}"#
+      )
+      .is_err()
+    );
 
     let chase_req: ChaseOrderRequest = serde_json::from_str(
       r#"{"symbol":"BTCUSDT","side":"BUY","quantity":"100","quantityUnit":"QUOTE","chaseOffset":"0.5","maxChaseOffset":"0.01","maxChaseOffsetType":"PERCENTAGE"}"#,
@@ -1468,20 +1476,23 @@ mod serde_tests {
     assert_eq!(chase_req.quantity_unit(), ChaseQuantityUnit::Quote);
 
     let upd_chase: UpdateChaseRequest = serde_json::from_str(
-      r#"{"symbol":"BTCUSDT","orderId":424242,"chaseOffset":"1.0","maxChaseOffsetType":"ABSOLUTE"}"#,
+      r#"{"symbol":"BTCUSDT","strategyId":12345,"quantity":"0.200","quantityUnit":"BASE","chaseOffset":"1.0","maxChaseOffsetType":"ABSOLUTE"}"#,
     )
     .unwrap();
+    assert_eq!(upd_chase.strategy_id().unwrap().get(), 12_345);
+    assert_eq!(upd_chase.quantity_unit(), Some(ChaseQuantityUnit::Base));
     assert_eq!(
       upd_chase.max_chase_offset_type(),
       Some(ChaseOffsetType::Absolute)
     );
 
     let strat_req: StrategyOrderRequest = serde_json::from_str(
-      r#"{"symbol":"BTCUSDT","strategyType":"OTOCO","orders":[{"symbol":"BTCUSDT","side":"BUY","type":"LIMIT","quantity":"0.1","price":"95000"}]}"#,
+      r#"{"strategyType":"OTOCO","subOrderList":[{"strategySubId":"1","securityType":"USDT_FUTURES","symbol":"BTCUSDT","side":"BUY","type":"LIMIT","quantity":"0.1","price":"95000","timeInForce":"GTC"},{"strategySubId":"2","securityType":"USDT_FUTURES","symbol":"BTCUSDT","side":"SELL","type":"STOP_MARKET","quantity":"0.1","stopPrice":"90000"},{"strategySubId":"3","securityType":"USDT_FUTURES","symbol":"BTCUSDT","side":"SELL","type":"TAKE_PROFIT_MARKET","quantity":"0.1","stopPrice":"100000"}]}"#,
     )
     .unwrap();
     assert_eq!(strat_req.strategy_type(), StrategyType::Otoco);
-    assert_eq!(strat_req.orders().len(), 1);
+    assert_eq!(strat_req.sub_order_list().len(), 3);
+    assert_eq!(strat_req.sub_order_list()[0].strategy_sub_id(), "1");
 
     let bal: AccountBalance = serde_json::from_str(
       r#"{"accountAlias":"main","asset":"USDT","balance":"1000.0","crossWalletBalance":"1000.0","crossUnPnl":"12.5","availableBalance":"950.0","maxWithdrawAmount":"950.0","marginAvailable":true,"updateTime":1797007823000}"#,
@@ -1693,10 +1704,10 @@ mod serde_tests {
     assert_eq!(comm_row.builder_fee().to_string(), "0.045");
 
     let btrade: BuilderUserTrade = serde_json::from_str(
-      r#"{"userAddress":"0x1234567890abcdef1234567890abcdef12345678","symbol":"BTCUSDT","id":77,"orderId":424242,"side":"BUY","price":"95000.0","qty":"0.01","quoteQty":"950.0","realizedPnl":"0","marginAsset":"USDT","commission":"0.19","commissionAsset":"USDT","builderFee":"0.045","time":1797007823000,"positionSide":"BOTH","buyer":true,"maker":false}"#,
+      r#"{"userAddress":"0x1234567890abcdef1234567890abcdef12345678","symbol":"BTCUSDT","tradeId":77,"orderId":424242,"side":"BUY","price":"95000.0","qty":"0.01","baseAsset":"BTC","baseType":"CRYPTO","quoteAsset":"USDT","totalQuota":"950.0","realizedProfit":"0","marginAsset":"USDT","fee":"-0.19","feeAsset":"USDT","builderFee":"0.045","insertTime":1797007823000,"positionSide":"BOTH","activeBuy":true}"#,
     )
     .unwrap();
-    assert_eq!(btrade.id(), TradeId::new(77));
+    assert_eq!(btrade.trade_id(), TradeId::new(77));
 
     // Spot V3: nullable baseAssetAddress + NOTIONAL + PERCENT_PRICE_BY_SIDE filters.
     let spot_info: SpotExchangeInfo = serde_json::from_str(
@@ -1812,19 +1823,29 @@ mod serde_tests {
     let bhist: BatchTransferHistory = serde_json::from_str(
       r#"{
         "clientTranId": "batch_id_0123456789012345",
-        "status": "SUCCESS",
+        "status": "M",
         "createTime": 1797007823000,
-        "items": [{"toAddress":"0x1234567890abcdef1234567890abcdef12345678","asset":"USDT","amount":"25.0","status":"SUCCESS","txHash":"0xdeadbeef"}]
+        "details": [{"toAddress":"0x1234567890abcdef1234567890abcdef12345678","asset":"USDT","amount":"25.0","status":"S","successAmount":"25.0","transferId":"7"}]
       }"#,
     )
     .unwrap();
-    assert_eq!(bhist.items()[0].tx_hash(), Some("0xdeadbeef"));
+    assert_eq!(
+      bhist.details.as_ref().unwrap()[0].transfer_id.as_deref(),
+      Some("7")
+    );
+    assert_eq!(
+      bhist.details.as_ref().unwrap()[0]
+        .success_amount
+        .unwrap()
+        .to_string(),
+      "25.0"
+    );
 
     let stake: StakingPosition = serde_json::from_str(
-      r#"{"poolId":"aster-pool-1","asset":"ASTER","stakedAmount":"100.0","claimableRewards":"2.5","status":"ACTIVE"}"#,
+      r#"{"validatorAddress":"0x1234567890abcdef1234567890abcdef12345678","stakeAmount":"100.0","status":"ACTIVE"}"#,
     )
     .unwrap();
-    assert_eq!(stake.staked_amount().to_string(), "100.0");
+    assert_eq!(stake.stake_amount.unwrap().to_string(), "100.0");
 
     let fee_est: WithdrawFeeEstimate = serde_json::from_str(
       r#"{"chainId":56,"asset":"USDT","gasPrice":20848000,"gasLimit":200000,"nativePrice":1590.13,"tokenPrice":0.99942,"gasCost":2.2E-4,"gasUsdValue":"0.75","fee":"0.5"}"#,

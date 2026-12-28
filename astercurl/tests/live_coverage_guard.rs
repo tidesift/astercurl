@@ -53,8 +53,6 @@ const LIVE_PUBLIC_READ_OPS: &[&str] = &[
 ];
 
 /// Read operations requiring a delegated V3 EIP-712 agent wallet signature (`AuthRequirement::AgentSigned`).
-/// Verified against live Mainnet and Testnet to reject unauthenticated calls with HTTP 400
-/// (`-1102` missing mandatory `nonce` or `-1000` `Signature check failed`).
 const ACCOUNT_REQUIRED_OPS: &[&str] = &[
   "GetAccountInfo",
   "GetAccountPrivacy",
@@ -78,6 +76,7 @@ const ACCOUNT_REQUIRED_OPS: &[&str] = &[
   "GetSpotOpenOrders",
   "GetSpotUserTrades",
   "GetUserTrades",
+  "QueryChaseOrder",
   "QueryOrder",
   "QuerySpotOrder",
 ];
@@ -167,7 +166,7 @@ const EXCLUDED_OPS: &[(&str, &str)] = &[
   ),
   (
     "ResetMmp",
-    "mutating agent-signed DELETE: resets a tripped Market Maker Protection freeze",
+    "mutating agent-signed POST: resets a tripped Market Maker Protection freeze",
   ),
   (
     "SetMmpConfig",
@@ -175,11 +174,11 @@ const EXCLUDED_OPS: &[(&str, &str)] = &[
   ),
   (
     "SubmitBatchTransfer",
-    "mutating agent-signed POST: submits multi-recipient Aster Chain L1 transfers",
+    "mutating POST requiring source-wallet authorization: submits multi-recipient Aster Chain L1 transfers",
   ),
   (
     "SubmitChainTransfer",
-    "mutating agent-signed POST: submits a single Aster Chain L1 transfer",
+    "mutating POST requiring source-wallet authorization: submits a single Aster Chain L1 transfer",
   ),
   (
     "UpdateBuilder",

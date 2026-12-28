@@ -1,7 +1,7 @@
 //! Synchronous and asynchronous WebSocket clients for AsterDEX V3 market and user data streams
 //! (`fstream` and `sstream`) built on [`tidecurl_transport`] and [`astercurl_proto::ws`].
 
-use core::time::Duration;
+use core::{future::Future, task::Poll, time::Duration};
 use std::{collections::VecDeque, time::Instant};
 
 use astercurl_proto::{
@@ -303,7 +303,15 @@ fn resolve_parts<E>(
 ) -> Result<(Endpoints, ResolvedWsConnectOptions, WsSessionConfig), WsClientError<E>> {
   let endpoints = options.endpoints.resolve()?;
   let url = match &options.target {
-    WsTarget::Combined(streams) => endpoints.ws_combined_stream_url(options.host, streams),
+    WsTarget::Combined(streams) => {
+      let mut unique = Vec::new();
+      for stream in streams {
+        if !unique.contains(stream) {
+          unique.push(stream.clone());
+        }
+      }
+      endpoints.ws_combined_stream_url(options.host, &unique)
+    }
     WsTarget::RawStream(stream) => endpoints.ws_raw_stream_url(options.host, stream),
     WsTarget::UserStream(listen_key) => {
       if listen_key.as_str().trim().is_empty() {
@@ -340,7 +348,7 @@ fn timer_poll_interval(config: WsSessionConfig, has_listen_key: bool) -> Option<
   let hb = config.heartbeat();
   if hb.ping_interval_ms() > 0 {
     consider(hb.ping_interval_ms());
-    consider(hb.pong_timeout_ms());
+    consider(hb.pong_timeout_ms().max(1));
   }
   consider(config.max_connection_lifetime_ms());
   if has_listen_key {
@@ -359,7 +367,12 @@ fn build_connected_session<C: JsonCodec>(
   if options.target.is_user_stream() {
     session = session.with_listen_key();
   }
-  session.on_connected(now_ms, codec)?;
+  let streams: Vec<_> = match &options.target {
+    WsTarget::Combined(streams) => streams.clone(),
+    WsTarget::RawStream(stream) => vec![stream.clone()],
+    WsTarget::UserStream(_) => Vec::new(),
+  };
+  session.on_connected_with_streams(now_ms, streams, codec)?;
   Ok(session)
 }
 
@@ -459,40 +472,29 @@ impl<T: SyncWsTransport> SyncWsClient<T> {
   pub fn flush_outbound(&mut self) -> Result<usize, WsClientError<T::Error>> {
     let mut sent = 0;
     while let Some(action) = self.session.poll_outbound() {
-      match action {
-        WsOutbound::SendText(text) => {
-          self
-            .transport
-            .send_frame(WsFrame::Text(text.as_str().to_owned()))
-            .map_err(WsClientError::Transport)?;
-          sent += 1;
-        }
-        WsOutbound::SendPing => {
-          self
-            .transport
-            .send_frame(WsFrame::Ping(Vec::new()))
-            .map_err(WsClientError::Transport)?;
-          sent += 1;
-        }
-        WsOutbound::SendPong(payload) => {
-          self
-            .transport
-            .send_frame(WsFrame::Pong(payload))
-            .map_err(WsClientError::Transport)?;
-          sent += 1;
-        }
+      let frame = match action {
+        WsOutbound::SendText(text) => WsFrame::Text(text.as_str().to_owned()),
+        WsOutbound::SendPing => WsFrame::Ping(Vec::new()),
+        WsOutbound::SendPong(payload) => WsFrame::Pong(payload),
         WsOutbound::KeepaliveListenKey => {
           self
             .pending_events
             .push_back(WsClientEvent::KeepaliveListenKey);
+          continue;
         }
         WsOutbound::Reconnect => {
           self
             .pending_events
             .push_back(WsClientEvent::ReconnectRequired);
+          continue;
         }
-        _ => {}
+        _ => continue,
+      };
+      if let Err(error) = self.transport.send_frame(frame) {
+        self.session.on_disconnected();
+        return Err(WsClientError::Transport(error));
       }
+      sent += 1;
     }
     Ok(sent)
   }
@@ -565,6 +567,9 @@ impl<T: SyncWsTransport> SyncWsClient<T> {
       if let Some(ev) = self.poll_buffered_event() {
         return Ok(Some(ev));
       }
+      if !self.session.is_connected() {
+        return Err(WsClientError::Closed);
+      }
       self.session.tick(elapsed_ms(self.started_at));
       self.flush_outbound()?;
       if let Some(ev) = self.poll_buffered_event() {
@@ -578,11 +583,14 @@ impl<T: SyncWsTransport> SyncWsClient<T> {
         (None, None) => None,
       };
 
-      match self
-        .transport
-        .read_frame(effective_timeout)
-        .map_err(WsClientError::Transport)?
-      {
+      let frame = match self.transport.read_frame(effective_timeout) {
+        Ok(frame) => frame,
+        Err(error) => {
+          self.session.on_disconnected();
+          return Err(WsClientError::Transport(error));
+        }
+      };
+      match frame {
         Some(WsFrame::Text(text)) => {
           self
             .session
@@ -717,46 +725,35 @@ impl<T: AsyncWsTransport> AsyncWsClient<T> {
   /// Flushes all pending outbound transport frames asynchronously, buffering lifecycle signals
   /// ([`WsClientEvent::KeepaliveListenKey`] and [`WsClientEvent::ReconnectRequired`]) for delivery
   /// by [`next_event`](Self::next_event).
+  ///
+  /// If this future is cancelled during a write, discard the connection: the write may have started
+  /// and queued controls belong to that connection. Record desired subscriptions before reconnecting.
   pub async fn flush_outbound(&mut self) -> Result<usize, WsClientError<T::Error>> {
     let mut sent = 0;
     while let Some(action) = self.session.poll_outbound() {
-      match action {
-        WsOutbound::SendText(text) => {
-          self
-            .transport
-            .send_frame(WsFrame::Text(text.as_str().to_owned()))
-            .await
-            .map_err(WsClientError::Transport)?;
-          sent += 1;
-        }
-        WsOutbound::SendPing => {
-          self
-            .transport
-            .send_frame(WsFrame::Ping(Vec::new()))
-            .await
-            .map_err(WsClientError::Transport)?;
-          sent += 1;
-        }
-        WsOutbound::SendPong(payload) => {
-          self
-            .transport
-            .send_frame(WsFrame::Pong(payload))
-            .await
-            .map_err(WsClientError::Transport)?;
-          sent += 1;
-        }
+      let frame = match action {
+        WsOutbound::SendText(text) => WsFrame::Text(text.as_str().to_owned()),
+        WsOutbound::SendPing => WsFrame::Ping(Vec::new()),
+        WsOutbound::SendPong(payload) => WsFrame::Pong(payload),
         WsOutbound::KeepaliveListenKey => {
           self
             .pending_events
             .push_back(WsClientEvent::KeepaliveListenKey);
+          continue;
         }
         WsOutbound::Reconnect => {
           self
             .pending_events
             .push_back(WsClientEvent::ReconnectRequired);
+          continue;
         }
-        _ => {}
+        _ => continue,
+      };
+      if let Err(error) = self.transport.send_frame(frame).await {
+        self.session.on_disconnected();
+        return Err(WsClientError::Transport(error));
       }
+      sent += 1;
     }
     Ok(sent)
   }
@@ -821,7 +818,12 @@ impl<T: AsyncWsTransport> AsyncWsClient<T> {
   }
 
   /// Awaits the next [`WsClientEvent`] using a custom [`JsonCodec`], automatically replying to
-  /// RFC 6455 Ping frames.
+  /// RFC 6455 Ping frames and advancing timers while the transport is idle.
+  ///
+  /// The transport's `read_frame` future must be cancellation-safe: it can be dropped at a timer
+  /// deadline and must retain any partially received frame for the next read. If this method is
+  /// cancelled while sending a frame, discard the connection because the write may have begun and
+  /// queued controls belong to that connection. Record desired subscriptions before reconnecting.
   pub async fn next_event_with_codec<C: JsonCodec>(
     &mut self,
     codec: &C,
@@ -830,15 +832,37 @@ impl<T: AsyncWsTransport> AsyncWsClient<T> {
       if let Some(ev) = self.poll_buffered_event() {
         return Ok(ev);
       }
+      if !self.session.is_connected() {
+        return Err(WsClientError::Closed);
+      }
       if let Some(ev) = self.tick_timeout().await? {
         return Ok(ev);
       }
-      match self
-        .transport
-        .read_frame()
+      let frame = if let Some(timeout) = self.next_timeout_delay() {
+        let mut read = self.transport.read_frame();
+        let mut timer = core::pin::pin!(futures_timer::Delay::new(timeout));
+        core::future::poll_fn(|cx| {
+          if let Poll::Ready(result) = read.as_mut().poll(cx) {
+            return Poll::Ready(Some(result));
+          }
+          if timer.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(None);
+          }
+          Poll::Pending
+        })
         .await
-        .map_err(WsClientError::Transport)?
-      {
+      } else {
+        Some(self.transport.read_frame().await)
+      };
+      let frame = match frame {
+        None => continue,
+        Some(Ok(frame)) => frame,
+        Some(Err(error)) => {
+          self.session.on_disconnected();
+          return Err(WsClientError::Transport(error));
+        }
+      };
+      match frame {
         Some(WsFrame::Text(text)) => {
           self
             .session
@@ -918,3 +942,6 @@ impl TokioTungsteniteWsClient {
     Self::connect(&connector, options).await
   }
 }
+
+#[cfg(test)]
+mod tests;
