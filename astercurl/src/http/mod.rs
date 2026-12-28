@@ -76,8 +76,9 @@ pub enum ExecutionDisposition {
 impl<E> HttpClientError<E> {
   /// Classifies the execution outcome without discarding the error or any raw response.
   ///
-  /// After transport handoff, missing or undecodable answers are uncertain. HTTP 503 and the
-  /// Aster execution-unknown codes remain uncertain even when the error body is structured.
+  /// After transport handoff, missing or undecodable answers are uncertain. HTTP 408, statuses of
+  /// 500 or higher, and the Aster execution-unknown codes remain uncertain even when the error body
+  /// is structured.
   pub fn disposition(&self) -> ExecutionDisposition {
     match self {
       Self::EndpointConfig(_)
@@ -88,7 +89,8 @@ impl<E> HttpClientError<E> {
       Self::Transport(_) => ExecutionDisposition::Unknown,
       Self::Decode(failure) => match failure.error() {
         DecodeError::Api(error)
-          if failure.response().status_code() != 503 && !error.is_execution_unknown() =>
+          if failure.response().status_code() == error.status()
+            && !error.is_execution_unknown() =>
         {
           ExecutionDisposition::Answer
         }

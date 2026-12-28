@@ -102,10 +102,11 @@ impl ApiErrorResponse {
     self.error.code().is_nonce_window_expired()
   }
 
-  /// Returns `true` if execution outcome is uncertain (`-1006`, `-1007`, or HTTP `503`).
+  /// Returns `true` if execution outcome is uncertain (HTTP `408`, statuses of `500` or higher,
+  /// or Aster execution-unknown codes `-1006` or `-1007`).
   #[inline]
   pub const fn is_execution_unknown(&self) -> bool {
-    self.status == 503 || self.error.code().is_execution_unknown()
+    self.status == 408 || self.status >= 500 || self.error.code().is_execution_unknown()
   }
 }
 
