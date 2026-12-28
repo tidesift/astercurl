@@ -9,6 +9,8 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
+## 0.0.2 (2026-12-28)
+
 ### Changed
 
 - **Breaking:** `GuardedCancelOrderRequest::new(symbol, original_nonce)` and its serialized `nonce` field now require the original order-placement nonce in microseconds. Pass the same nonce to the signing call. A missing or conflicting nonce is rejected before signing.
