@@ -19,8 +19,8 @@ tidecurl-utils = { version = "0.0.2", default-features = false }
 tokio = { version = "1", default-features = false }
 vitrina = { version = "0.1", default-features = false, features = ["derive"] }
 
-astercurl-types = { version = "0.0.1", path = "astercurl-types", default-features = false }
-astercurl-proto = { version = "0.0.1", path = "astercurl-proto", default-features = false }
+astercurl-types = { version = "0.0.2", path = "astercurl-types", default-features = false }
+astercurl-proto = { version = "0.0.2", path = "astercurl-proto", default-features = false }
 
 [workspace.lints.rust]
 rust_2018_idioms = "warn"
